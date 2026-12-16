@@ -940,6 +940,11 @@ class DataReplacerTest extends TestCase
             'a middle dot in an attribute name' => ['a <ph id="1" dataRef="d1" lab·el="x"/> b', 1],
             'a non-ASCII attribute name on a pc pair' => ['a <pc id="1" dataRefStart="d1" dataRefEnd="d1" étiquette="x">t</pc> b', 2],
             'a letter-number starting an attribute name' => ['a <ph id="1" dataRef="d1" Ⅻlabel="x"/> b', 1],
+            'an undertie in an attribute name' => ['a <ph id="1" dataRef="d1" a‿b="x"/> b', 1],
+            'an Arabic-Indic digit starting an attribute name' => ['a <ph id="1" dataRef="d1" ٣a="x"/> b', 1],
+            'an ideographic comma starting an attribute name' => ['a <ph id="1" dataRef="d1" 、a="x"/> b', 1],
+            'a zero width joiner in an attribute name' => ["a <ph id=\"1\" dataRef=\"d1\" a\u{200D}b=\"x\"/> b", 1],
+            'a script P starting an attribute name' => ['a <ph id="1" dataRef="d1" ℘a="x"/> b', 1],
             'a non-ASCII namespace prefix' => ['a <ph id="1" dataRef="d1" xmlns:é="urn:test" é:label="x"/> b', 1],
             'spaces around "="' => ['a <ph id="1" dataRef = "d1"/> <pc id="2" dataRefStart' . "\t" . '=\'d2\' dataRefEnd="d3">b</pc> c', 3],
         ];
@@ -985,14 +990,26 @@ class DataReplacerTest extends TestCase
     public function a_pcre_failure_while_checking_x_orig_is_not_hidden(): void
     {
         $dataReplacer = $this->getPcMapReplacer();
-        $attributes = implode('', array_map(static fn(int $i): string => ' a' . $i . '="x"', range(1, 10)));
+        // 40 attributes: the outer scan needs a backtrack limit of about 10, the x-orig check about 130
+        $attributes = implode('', array_map(static fn(int $i): string => ' a' . $i . '="x"', range(1, 40)));
         $replaced = $dataReplacer->replace('a <ph id="1" dataRef="d1"' . $attributes . '/> b');
 
-        self::withBacktrackLimit(30, function () use ($dataReplacer, $replaced): void {
+        self::withBacktrackLimit(50, function () use ($dataReplacer, $replaced): void {
             $this->expectException(RuntimeException::class);
             $this->expectExceptionMessage('Tag matching failed: Backtrack limit exhausted');
             $dataReplacer->restore($replaced);
         });
+    }
+
+    /**
+     * replace() never throws: a value of the wrong type in the map leaves the segment as it is
+     */
+    #[Test]
+    public function replace_returns_the_segment_when_the_map_holds_a_value_of_the_wrong_type(): void
+    {
+        $string = 'a <ph id="1" dataRef="d1"/>';
+
+        $this->assertSame($string, (new DataRefReplacer(['d1' => ['x']]))->replace($string)); // @phpstan-ignore argument.type
     }
 
     /**
@@ -1070,6 +1087,20 @@ class DataReplacerTest extends TestCase
             'two tags' => [$ph, base64_encode('<ph id="1"/><ph id="2"/>')],
             'a tag and text' => [$ph, base64_encode('<ph id="1"/>x')],
             'invalid base64' => [$ph, 'PHBoIGlkPSIxIi8+!!'],
+            'invalid UTF-8' => [$ph, base64_encode("<ph id=\"\xff\"/>")],
+            'invalid UTF-8 for a no-dataRef ph' => [CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, base64_encode("<ph id=\"\xff\"/>")],
+            'a micro sign starting a name' => [$ph, base64_encode('<ph µ="x"/>')],
+            'an ordinal indicator starting a name' => [$ph, base64_encode('<ph ª="x"/>')],
+            'a superscript digit in a name' => [$ph, base64_encode('<ph a²="x"/>')],
+            'an undeclared entity' => [$ph, base64_encode('<ph a="&foo;"/>')],
+            'a non-ASCII undeclared entity' => [$ph, base64_encode('<ph a="&é;"/>')],
+            'a reference to an illegal character' => [$ph, base64_encode('<ph a="&#0;"/>')],
+            'a duplicate attribute' => [$ph, base64_encode('<ph a="1" a="2"/>')],
+            'a raw control character' => [$ph, base64_encode("<ph a=\"\x01\"/>")],
+            'a hex reference to a control character' => [$ph, base64_encode('<ph a="&#x1;"/>')],
+            'a padded hex reference to a control character' => [$ph, base64_encode('<ph a="&#x001F;"/>')],
+            'a closing pc with a no-break space' => [CTypeEnum::PC_CLOSE_DATA_REF->value, base64_encode("</pc\u{00A0}>")],
+            'a closing pc with an ideographic space' => [CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value, base64_encode("</pc\u{3000}>")],
             'an opening pc for a ph' => [$ph, base64_encode('<pc id="1" dataRefStart="d2">')],
             'a ph for a closing pc' => [CTypeEnum::PC_CLOSE_DATA_REF->value, base64_encode('<ph id="1"/>')],
             'a self-closed pc for an opening pc' => [CTypeEnum::PC_OPEN_DATA_REF->value, base64_encode('<pc id="1" dataRefStart="d2"/>')],
@@ -1087,7 +1118,7 @@ class DataReplacerTest extends TestCase
     }
 
     /**
-     * Whitespace between the attributes of the original tag (a newline included) is not a reason to refuse it
+     * Any spelling the XML parser reads is written back: extra spaces, single quotes, references, a ">" in a value
      */
     #[Test]
     #[DataProvider('originalTagProvider')]
@@ -1105,13 +1136,14 @@ class DataReplacerTest extends TestCase
     public static function originalTagProvider(): array
     {
         return [
-            'ph with a newline' => ['<ph id="1"' . "\n" . 'dataRef="d1"/>', CTypeEnum::PH_DATA_REF->value],
-            'sc with a tab' => ["<sc\tid='1' dataRef='d1'/>", CTypeEnum::SC_DATA_REF->value],
+            'ph with extra spaces' => ['<ph  id="1"   dataRef = "d1" />', CTypeEnum::PH_DATA_REF->value],
+            'sc with single quotes' => ["<sc id='1' dataRef='d1'/>", CTypeEnum::SC_DATA_REF->value],
             'ec' => ['<ec id="1" dataRef="d1"/>', CTypeEnum::EC_DATA_REF->value],
             'self-closed pc' => ['<pc id="1" dataRefStart="d1"/>', CTypeEnum::PC_SELF_CLOSE_DATA_REF->value],
-            'opening pc' => ['<pc id="1"' . "\r\n" . 'dataRefStart="d2">', CTypeEnum::PC_OPEN_DATA_REF->value],
+            'opening pc' => ['<pc id="1" dataRefStart="d2">', CTypeEnum::PC_OPEN_DATA_REF->value],
             'closing pc' => ['</pc>', CTypeEnum::PC_CLOSE_DATA_REF->value],
             'closing pc with a space' => ['</pc >', CTypeEnum::PC_CLOSE_DATA_REF->value],
+            'tab, LF and CR references' => ['<ph id="1" disp="a&#x9;&#xA;&#xD;b"/>', CTypeEnum::PH_DATA_REF->value],
             'references and a ">" in the values' => ['<ph id="1" disp=\'&lt;b&gt; &amp; &#xED; &#237;\' equiv="a>b"/>', CTypeEnum::PH_DATA_REF->value],
             'no-dataRef ph' => ['<ph id="1" disp="x"/>', CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value],
             'no-dataRef opening pc' => ['<pc id="1" dispStart="[b]">', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value],

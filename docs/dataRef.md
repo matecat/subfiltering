@@ -234,7 +234,8 @@ $restored = $dataReplacer->restore($string);
 ### What `restore()` writes back, and when it throws
 
 - A Matecat layer 2 `<ph>` is replaced with the tag kept in its `x-orig` only when that tag is the one its `ctype` is made from,
-  with well-formed XML attributes. Anything else (other markup, text, two tags, invalid base64) leaves the layer 2 `<ph>` as it is.
+  and only when the XML parser reads that tag (the same check the segment passes in `replace()`). Anything else (other markup,
+  text, two tags, an undeclared entity, a duplicate attribute, a control character, invalid base64 or UTF-8) leaves the layer 2 `<ph>` as it is.
 
   | `ctype` | `x-orig` must hold |
   |---|---|
@@ -245,6 +246,9 @@ $restored = $dataReplacer->restore($string);
   | `x-pc_open_data_ref` | `<pc ...>` |
   | `x-original_pc_open` | `<pc ...>` or `<pc .../>` |
   | `x-pc_close_data_ref`, `x-original_pc_close` | `</pc>` |
+
+  The `x-original_*` rows are checked by `DataRefReplacer::restore()` only: a tag it keeps is then restored by the `DataRefRestore`
+  filter without this check (see issue #62).
 
 - `restore()` throws `RuntimeException` when PCRE fails on the segment (ex. `Backtrack limit exhausted`), instead of returning
   a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML.

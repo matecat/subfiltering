@@ -16,6 +16,7 @@ use Matecat\XmlParser\Exception\InvalidXmlException;
 use Matecat\XmlParser\Exception\XmlParsingException;
 use Matecat\XmlParser\XmlParser;
 use RuntimeException;
+use Throwable;
 
 /**
  * Tags are always located on the raw string (regular expressions with byte offsets) and only the matched tag is parsed
@@ -53,19 +54,6 @@ class DataRefReplacer
      * A closing </pc> tag.
      */
     private const string PC_CLOSING_TAG_REGEX = '</pc\\s*>';
-
-    /**
-     * An entity or a character reference ("#" is escaped: it is the delimiter of the regexes this is part of).
-     */
-    private const string XML_REFERENCE_REGEX = '&(?:\\#[0-9]++|\\#x[0-9a-fA-F]++|[A-Za-z_][\\w.\\-]*+);';
-
-    /**
-     * The attributes of a tag, by the XML grammar: a name, "=" and a quoted value with no "<" and only escaped "&",
-     * each one after whitespace. Used to check x-orig, which is not part of the parsed segment.
-     * A name may start with any letter and hold digits, combining marks and "·" too (XML allows é, 日本 or lab·el).
-     */
-    private const string XML_ATTRIBUTES_REGEX = '(?:\\s++[\\p{L}\\p{Nl}_:][\\p{L}\\p{N}\\p{M}_:.\\-\\x{B7}]*+\\s*+=\\s*+(?:"(?:[^"<&]++|' . self::XML_REFERENCE_REGEX
-        . ')*+"|\'(?:[^\'<&]++|' . self::XML_REFERENCE_REGEX . ')*+\'))*+\\s*+';
 
     /**
      * @var Map
@@ -116,7 +104,7 @@ class DataRefReplacer
 
             // self-closed <ph>|<sc>|<ec>|<pc> tags first, then the <pc> ... </pc> pairs
             return $this->replacePcTagPairs($this->replaceSelfClosedTags($string));
-        } catch (Exception) {
+        } catch (Throwable) {
             // if something fails here, do not throw an exception and return the original string, never a half-converted one
             return $string;
         }
@@ -401,7 +389,8 @@ class DataRefReplacer
 
                 $original = base64_decode($attributes['x-orig'], true);
 
-                if ($original === false) {
+                // invalid base64 or UTF-8 is not a tag: keep the layer 2 <ph> (the /u check below would fail on it as a PCRE error)
+                if ($original === false || preg_match('//u', $original) !== 1) {
                     return $match[0];
                 }
 
@@ -412,18 +401,16 @@ class DataRefReplacer
                     throw self::pcreFailure();
                 }
 
-                return $isOriginalTag === 1 ? $original : $match[0];
+                return $isOriginalTag === 1 && self::isWellFormedTag($original) ? $original : $match[0];
             },
             $string
         ));
     }
 
     /**
-     * The only tag a layer 2 ctype can be made from, so x-orig cannot write anything else to the target:
+     * The shape of the only tag a layer 2 ctype can be made from, so x-orig cannot write anything else to the target:
      * replace() writes the *_data_ref ctypes, the DataRefReplace filter the x-original_* ones. Null for any other ctype.
-     *
-     * The attributes follow the XML grammar (ATTRIBUTES_REGEX only has to find a tag in a string that is already
-     * well-formed, so it accepts an unquoted "<" or "&").
+     * The shape is not enough (ATTRIBUTES_REGEX accepts an unquoted "<" or "&"): see isWellFormedTag().
      *
      * @param string $ctype
      *
@@ -431,7 +418,7 @@ class DataRefReplacer
      */
     private static function getOriginalTagRegex(string $ctype): ?string
     {
-        $attributes = self::XML_ATTRIBUTES_REGEX;
+        $attributes = self::ATTRIBUTES_REGEX;
 
         $tag = match (CTypeEnum::tryFrom($ctype)) {
             CTypeEnum::PH_DATA_REF, CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF => '<ph' . $attributes . '/>',
@@ -445,6 +432,36 @@ class DataRefReplacer
         };
 
         return $tag === null ? null : '#^' . $tag . '\\z#su';
+    }
+
+    /**
+     * Whether the XML parser reads the tag (attribute names, quotes, entities, characters, duplicate attributes): the same
+     * rules the segment itself passed in replace(), so a tag written back by restore() keeps the target well-formed.
+     * A closing tag is parsed after an opening one (its regex alone takes any Unicode space before ">").
+     * XmlParser hides the C0 control characters from libxml (raw or as a hex reference), so they are refused here.
+     *
+     * @param string $tag
+     *
+     * @return bool
+     */
+    private static function isWellFormedTag(string $tag): bool
+    {
+        // C0 controls other than tab, LF and CR are not XML characters
+        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F]|&#x0*+(?:[0-8BbCcEeFf]|1[0-9A-Fa-f]);/', $tag) === 1) {
+            return false;
+        }
+
+        try {
+            if (str_starts_with($tag, '</')) {
+                XmlParser::parse('<pc>' . $tag, true);
+            } else {
+                self::getTagAttributes($tag);
+            }
+
+            return true;
+        } catch (Exception) {
+            return false;
+        }
     }
 
     /**
