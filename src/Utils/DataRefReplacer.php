@@ -62,8 +62,9 @@ class DataRefReplacer
     /**
      * The attributes of a tag, by the XML grammar: a name, "=" and a quoted value with no "<" and only escaped "&",
      * each one after whitespace. Used to check x-orig, which is not part of the parsed segment.
+     * A name may start with any letter and hold digits, combining marks and "·" too (XML allows é, 日本 or lab·el).
      */
-    private const string XML_ATTRIBUTES_REGEX = '(?:\\s++[A-Za-z_:][\\w:.\\-]*+\\s*+=\\s*+(?:"(?:[^"<&]++|' . self::XML_REFERENCE_REGEX
+    private const string XML_ATTRIBUTES_REGEX = '(?:\\s++[\\p{L}\\p{Nl}_:][\\p{L}\\p{N}\\p{M}_:.\\-\\x{B7}]*+\\s*+=\\s*+(?:"(?:[^"<&]++|' . self::XML_REFERENCE_REGEX
         . ')*+"|\'(?:[^\'<&]++|' . self::XML_REFERENCE_REGEX . ')*+\'))*+\\s*+';
 
     /**
@@ -113,14 +114,10 @@ class DataRefReplacer
         try {
             XmlParser::parse($string, true);
 
-            // 1. Replace self-closed <ph>|<sc>|<ec>|<pc> tags
-            $string = $this->replaceSelfClosedTags($string);
-
-            // 2. Replace <pc> ... </pc> pairs
-            $string = $this->replacePcTagPairs($string);
+            // self-closed <ph>|<sc>|<ec>|<pc> tags first, then the <pc> ... </pc> pairs
+            return $this->replacePcTagPairs($this->replaceSelfClosedTags($string));
         } catch (Exception) {
-            // if something fails here, do not throw an exception and return the original string instead
-        } finally {
+            // if something fails here, do not throw an exception and return the original string, never a half-converted one
             return $string;
         }
     }
@@ -245,10 +242,15 @@ class DataRefReplacer
     private static function failOnPcreError(?string $result): string
     {
         if ($result === null) {
-            throw new RuntimeException('Tag matching failed: ' . preg_last_error_msg());
+            throw self::pcreFailure();
         }
 
         return $result;
+    }
+
+    private static function pcreFailure(): RuntimeException
+    {
+        return new RuntimeException('Tag matching failed: ' . preg_last_error_msg());
     }
 
     /**
@@ -386,7 +388,7 @@ class DataRefReplacer
             self::SELF_CLOSED_TAG_REGEX,
             static function (array $match): string {
                 // only a Matecat layer 2 <ph> carries the original tag in x-orig: do not parse the others
-                if (($match[1] ?? null) !== 'ph' || !str_contains($match[0], 'x-orig=')) {
+                if (($match[1] ?? null) !== 'ph' || !str_contains($match[0], 'x-orig')) {
                     return $match[0];
                 }
 
@@ -399,8 +401,18 @@ class DataRefReplacer
 
                 $original = base64_decode($attributes['x-orig'], true);
 
+                if ($original === false) {
+                    return $match[0];
+                }
+
                 // x-orig must hold exactly the tag its ctype was made from: anything else is not written to the target
-                return $original !== false && preg_match($originalTagRegex, $original) ? $original : $match[0];
+                $isOriginalTag = preg_match($originalTagRegex, $original);
+
+                if ($isOriginalTag === false) {
+                    throw self::pcreFailure();
+                }
+
+                return $isOriginalTag === 1 ? $original : $match[0];
             },
             $string
         ));

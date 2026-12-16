@@ -230,6 +230,26 @@ $restored = $dataReplacer->restore($string);
 // $restored is:
 // Text <pc id="d1" dataRefStart="d1">Uber Community Guidelines</pc>.
 ```
+
+### What `restore()` writes back, and when it throws
+
+- A Matecat layer 2 `<ph>` is replaced with the tag kept in its `x-orig` only when that tag is the one its `ctype` is made from,
+  with well-formed XML attributes. Anything else (other markup, text, two tags, invalid base64) leaves the layer 2 `<ph>` as it is.
+
+  | `ctype` | `x-orig` must hold |
+  |---|---|
+  | `x-ph_data_ref`, `x-original_ph_no_data_ref` | `<ph .../>` |
+  | `x-sc_data_ref` | `<sc .../>` |
+  | `x-ec_data_ref` | `<ec .../>` |
+  | `x-pc_sc_data_ref` | `<pc .../>` |
+  | `x-pc_open_data_ref` | `<pc ...>` |
+  | `x-original_pc_open` | `<pc ...>` or `<pc .../>` |
+  | `x-pc_close_data_ref`, `x-original_pc_close` | `</pc>` |
+
+- `restore()` throws `RuntimeException` when PCRE fails on the segment (ex. `Backtrack limit exhausted`), instead of returning
+  a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML.
+- `replace()` never throws: on any failure it returns the segment unchanged.
+
 ### `disp` and `equiv` attributes
 
 Inline codes can carry a display value: `disp`/`equiv` on `<ph>`, `<sc>` and `<ec>`, `dispStart`/`equivStart` (opening tag) and `dispEnd`/`equivEnd` (closing tag) on `<pc>`.

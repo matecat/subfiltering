@@ -876,7 +876,7 @@ class DataReplacerTest extends TestCase
     }
 
     /**
-     * Runs $test with a lower pcre.backtrack_limit (and the JIT off when it is 1), then puts the settings back
+     * Runs $test with a lower pcre.backtrack_limit and the JIT off, then puts the settings back
      */
     private static function withBacktrackLimit(?int $backtrackLimit, callable $test): void
     {
@@ -891,7 +891,7 @@ class DataReplacerTest extends TestCase
 
         try {
             ini_set('pcre.backtrack_limit', (string)$backtrackLimit);
-            ini_set('pcre.jit', $backtrackLimit === 1 ? '0' : (string)$jit);
+            ini_set('pcre.jit', '0');
             $test();
         } finally {
             ini_set('pcre.jit', (string)$jit);
@@ -935,6 +935,12 @@ class DataReplacerTest extends TestCase
                 'a <ph id="1" dataRef="d1" disp="x>y"/> <pc id="2" dataRefStart="d2" dataRefEnd="d3" dispStart="[b>" dispEnd="[/b]">b</pc >',
                 3
             ],
+            'a non-ASCII attribute name' => ['a <ph id="1" dataRef="d1" étiquette="x"/> b', 1],
+            'a CJK attribute name' => ['a <ph id="1" dataRef="d1" 日本="x"/> b', 1],
+            'a middle dot in an attribute name' => ['a <ph id="1" dataRef="d1" lab·el="x"/> b', 1],
+            'a non-ASCII attribute name on a pc pair' => ['a <pc id="1" dataRefStart="d1" dataRefEnd="d1" étiquette="x">t</pc> b', 2],
+            'a letter-number starting an attribute name' => ['a <ph id="1" dataRef="d1" Ⅻlabel="x"/> b', 1],
+            'a non-ASCII namespace prefix' => ['a <ph id="1" dataRef="d1" xmlns:é="urn:test" é:label="x"/> b', 1],
             'spaces around "="' => ['a <ph id="1" dataRef = "d1"/> <pc id="2" dataRefStart' . "\t" . '=\'d2\' dataRefEnd="d3">b</pc> c', 3],
         ];
     }
@@ -970,6 +976,73 @@ class DataReplacerTest extends TestCase
             $this->expectExceptionMessage('Tag matching failed: Backtrack limit exhausted');
             $dataReplacer->restore($replaced);
         });
+    }
+
+    /**
+     * A PCRE failure while checking x-orig must not leave the layer 2 <ph> in the target either
+     */
+    #[Test]
+    public function a_pcre_failure_while_checking_x_orig_is_not_hidden(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $attributes = implode('', array_map(static fn(int $i): string => ' a' . $i . '="x"', range(1, 10)));
+        $replaced = $dataReplacer->replace('a <ph id="1" dataRef="d1"' . $attributes . '/> b');
+
+        self::withBacktrackLimit(30, function () use ($dataReplacer, $replaced): void {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Tag matching failed: Backtrack limit exhausted');
+            $dataReplacer->restore($replaced);
+        });
+    }
+
+    /**
+     * XML allows spaces around the "=" of x-orig too
+     */
+    #[Test]
+    public function an_x_orig_with_spaces_around_the_equal_sign_is_restored(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $string = 'a <ph id="1" dataRef="d1"/> b';
+
+        $this->assertSame($string, $dataReplacer->restore(str_replace('x-orig=', 'x-orig = ', $dataReplacer->replace($string))));
+    }
+
+    /**
+     * A self-closed tag without a dataRef, or with a dataRef missing from the map, stays as it is next to a converted one
+     */
+    #[Test]
+    #[DataProvider('selfClosedTagWithoutAMappedDataRefProvider')]
+    public function a_self_closed_tag_without_a_mapped_data_ref_stays_raw(string $tag): void
+    {
+        $replaced = $this->getPcMapReplacer()->replace('a ' . $tag . ' <ph id="1" dataRef="d1"/>');
+
+        $this->assertStringStartsWith('a ' . $tag . ' <ph id="1" ctype="' . CTypeEnum::PH_DATA_REF->value . '"', $replaced);
+    }
+
+    /**
+     * @return array<string,array{string}>
+     */
+    public static function selfClosedTagWithoutAMappedDataRefProvider(): array
+    {
+        return [
+            'no dataRef' => ['<ph id="2"/>'],
+            'a dataRef missing from the map' => ['<ph id="3" dataRef="d9"/>'],
+        ];
+    }
+
+    /**
+     * Unlike a self-closed tag, a <pc> pair whose dataRef is missing from the map is converted, with "NULL" as its value
+     */
+    #[Test]
+    public function a_pc_pair_with_a_data_ref_missing_from_the_map_takes_null(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $string = '<pc id="4" dataRefStart="d9">x</pc>';
+
+        $replaced = $dataReplacer->replace($string);
+
+        $this->assertSame(2, substr_count($replaced, 'equiv-text="base64:' . base64_encode('NULL') . '"'), $replaced);
+        $this->assertSame($string, $dataReplacer->restore($replaced));
     }
 
     /**
