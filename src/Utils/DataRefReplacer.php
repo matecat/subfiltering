@@ -446,8 +446,9 @@ class DataRefReplacer
      */
     private static function isWellFormedTag(string $tag): bool
     {
-        // C0 controls other than tab, LF and CR are not XML characters
-        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F]|&#x0*+(?:[0-8BbCcEeFf]|1[0-9A-Fa-f]);/', $tag) === 1) {
+        // C0 controls other than tab, LF and CR are not XML characters. "0*" must not be possessive: in &#x0; the
+        // leading zeros have to give one back to the group, or the NUL reference passes
+        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F]|&#x0*(?:[0-8BbCcEeFf]|1[0-9A-Fa-f]);/', $tag) === 1) {
             return false;
         }
 
