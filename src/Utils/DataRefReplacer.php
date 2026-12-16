@@ -9,7 +9,6 @@
 
 namespace Matecat\SubFiltering\Utils;
 
-use ArrayObject;
 use DOMException;
 use Exception;
 use Matecat\SubFiltering\Enum\CTypeEnum;
@@ -18,18 +17,33 @@ use Matecat\XmlParser\Exception\XmlParsingException;
 use Matecat\XmlParser\XmlParser;
 
 /**
- * @phpstan-type NodeShape object{
- *   attributes: array<string,string>,
- *   has_children: bool|null,
- *   inner_html: ArrayObject <int,object>|object[],
- *   node: string,
- *   self_closed: bool|null,
- *   tagName: string,
- *   text: ?string
- * }
+ * Tags are always located on the raw string (regular expressions with byte offsets) and only the matched tag is parsed
+ * to read its attributes. Never search the string for a tag re-serialized by the XML parser: libxml writes it back
+ * with double quotes, single spaces and every non-ASCII character of an attribute as a character reference
+ * (disp="Condomínio" becomes disp="Condom&#xED;nio"), so it does not match the original tag and is left unconverted.
  */
 class DataRefReplacer
 {
+    /**
+     * The attributes of a tag. A slash or a ">" is allowed only inside quoted attribute values (ex. dispEnd="[/b]").
+     */
+    private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']|"[^"]*"|\'[^\']*\')*)?';
+
+    /**
+     * A comment or a CDATA section: matched first and left as it is, since a tag written in it is text.
+     */
+    private const string NOT_MARKUP_REGEX = '<!--.*?-->|<!\\[CDATA\\[.*?\\]\\]>';
+
+    /**
+     * A self-closed tag (group 1 is its name; it is not set for a comment or a CDATA section).
+     */
+    private const string SELF_CLOSED_TAG_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<(ph|sc|ec|pc)' . self::ATTRIBUTES_REGEX . '/>#su';
+
+    /**
+     * An opening (not self-closed) <pc> tag or a closing </pc> tag, in document order (or a comment or a CDATA section).
+     */
+    private const string PC_PAIR_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<pc' . self::ATTRIBUTES_REGEX . '>|</pc>#isu';
+
     /**
      * @var Map
      */
@@ -73,29 +87,15 @@ class DataRefReplacer
             return $string;
         }
 
-        // try not to throw exception for wrong segments with opening tags and no closing
+        // a malformed segment (ex. an opening tag and no closing) is returned as it is
         try {
-            /** @var ArrayObject<int, NodeShape> $html */
-            $html = XmlParser::parse($string, true);
+            XmlParser::parse($string, true);
 
-            $dataRefEndMap = new ArrayList();
+            // 1. Replace self-closed <ph>|<sc>|<ec>|<pc> tags
+            $string = $this->replaceSelfClosedTags($string);
 
-            foreach ($html as $node) {
-                // 1. Replace <ph>|<sc>|<ec> tags
-                $string = $this->recursiveTransformDataRefToPhTag($node, $string);
-
-                // 2. Replace self-closed <pc dataRefStart="xyz" /> tags
-                $string = $this->recursiveReplaceSelfClosedPcTags($node, $string);
-
-                // 3. Build the DataRefEndMap needed by replaceClosingPcTags function
-                // (needed for correct handling of </pc> closing tags)
-                // make this inline with one foreach cycle
-                $this->extractDataRefMapRecursively($node, $string, $dataRefEndMap);
-            }
-
-            // 4. replace pc tags
-            $string = $this->replaceOpeningPcTags($string);
-            $string = $this->replaceClosingPcTags($string, $dataRefEndMap);
+            // 2. Replace <pc> ... </pc> pairs
+            $string = $this->replacePcTagPairs($string);
         } catch (Exception) { // @codeCoverageIgnore
             // if something fails here, do not throw an exception and return the original string instead
         } finally {
@@ -168,56 +168,6 @@ class DataRefReplacer
     }
 
     /**
-     * This function adds equiv-text attribute to <ph>, <ec>, and <sc> tags.
-     *
-     * Please note that <ec> and <sc> tags are converted to <ph> tags (needed by Matecat);
-     * in this case, another special attribute (dataType) is added just before equiv-text
-     *
-     * If there is no id tag, it will be copied from the dataRef attribute
-     *
-     * @param NodeShape $node
-     * @param string $string
-     *
-     * @return string
-     */
-    private function recursiveTransformDataRefToPhTag(object $node, string $string): string
-    {
-        if ($node->has_children) {
-            foreach ($node->inner_html as $childNode) {
-                /** @var NodeShape $childNode */
-                $string = $this->recursiveTransformDataRefToPhTag($childNode, $string);
-            }
-
-            return $string;
-        }
-
-        $ctype = match ($node->tagName) {
-            'ph' => CTypeEnum::PH_DATA_REF->value,
-            'sc' => CTypeEnum::SC_DATA_REF->value,
-            'ec' => CTypeEnum::EC_DATA_REF->value,
-            default => null,
-        };
-
-        if ($ctype !== null) {
-            $attributesMap = Map::instance($node->attributes);
-            $dataRefName = $attributesMap->get('dataRef');
-
-            if ($dataRefName && $this->map->get($dataRefName)) {
-                $string = $this->replaceNewTagString(
-                    $node->node,
-                    $attributesMap->getOrDefault('id', $dataRefName),
-                    $this->getDisplayValueIfEnabled($node->attributes, 'disp', 'equiv') ?? $this->map->getOrDefault($dataRefName, 'NULL'),
-                    $ctype,
-                    $string,
-                    null
-                );
-            }
-        }
-
-        return $string;
-    }
-
-    /**
      * Check if values in the map are null or an empty string, in that case, convert them to NULL string
      *
      * @param array<string,?string> $map
@@ -236,159 +186,133 @@ class DataRefReplacer
     }
 
     /**
-     * @param NodeShape $node
+     * Replace self-closed <ph>, <sc>, <ec> (dataRef) and <pc> (dataRefStart) tags with a Matecat <ph> tag.
+     *
+     * <ec> and <sc> tags are converted to <ph> tags (needed by Matecat). If there is no id attribute, the dataRef value is used.
+     * preg_replace_callback() takes the returned tag literally, so "$50" or "\1" in an attribute is not a backreference.
+     *
      * @param string $string
      *
      * @return string
+     */
+    private function replaceSelfClosedTags(string $string): string
+    {
+        return preg_replace_callback(
+            self::SELF_CLOSED_TAG_REGEX,
+            fn(array $match): string => isset($match[1]) ? $this->getNewSelfClosedTagString($match[0], $match[1]) ?? $match[0] : $match[0],
+            $string
+        ) ?? $string;
+    }
+
+    /**
+     * @param string $rawTag the self-closed tag as it is in the string
+     * @param string $tagName
+     *
+     * @return string|null null when the tag has no correspondence in the map
      * @throws DOMException
      * @throws InvalidXmlException
      * @throws XmlParsingException
      */
-    private function recursiveReplaceSelfClosedPcTags(object $node, string $string): string
+    private function getNewSelfClosedTagString(string $rawTag, string $tagName): ?string
     {
-        if ($node->has_children) {
-            foreach ($node->inner_html as $childNode) {
-                /** @var NodeShape $childNode */
-                $string = $this->recursiveReplaceSelfClosedPcTags($childNode, $string);
-            }
-        } elseif ($node->tagName == 'pc' && $node->self_closed === true) {
-            $attributesMap = Map::instance($node->attributes);
-
-            if (isset($node->attributes['dataRefStart']) && $dataRefStartValue = $this->map->get($node->attributes['dataRefStart'])) {
-                $string = $this->replaceNewTagString(
-                    $node->node,
-                    $attributesMap->get('id'),
-                    $this->getDisplayValueIfEnabled($node->attributes, 'dispStart', 'equivStart') ?? $dataRefStartValue,
-                    CTypeEnum::PC_SELF_CLOSE_DATA_REF->value,
-                    $string
-                );
-            }
+        // a tag without a dataRef cannot be replaced: do not parse it
+        if (!str_contains($rawTag, 'dataRef')) {
+            return null;
         }
 
-        return $string;
-    }
+        $attributes = self::getTagAttributes($rawTag);
 
-    /**
-     * (Recursively) extract the dataRefEnd map from a single node
-     *
-     * @param object $node
-     * @param string $completeString
-     * @param ArrayList $dataRefEndMap
-     */
-    private function extractDataRefMapRecursively(object $node, string $completeString, ArrayList $dataRefEndMap): void
-    {
-        // we have to build the map for the closing pc tag, so get the children first
-        /** @var NodeShape $node */
-        if ($node->has_children) {
-            foreach ($node->inner_html as $nestedNode) {
-                $this->extractDataRefMapRecursively($nestedNode, $completeString, $dataRefEndMap);
-            }
-        }
-
-        // EXCLUDE self-closing <pc id='xx'/> by checking for `$node->self_closed === false`
-        // BUT here we have an ambiguity on self-closing pc tags when the inner text node is empty, so we must use a strpos to check for those false self-closing matches.
-        //
-        // Remove '/>' if present, add a closing tag '></pc>' and guess the match on the original string, if it succeeds, the tag was an empty `<pc id='yy'></pc>` pair
-        // EX:
-        // <pc id="source5" dataRefStart="source5"/>
-        //   becomes
-        // <pc id="source5" dataRefStart="source5"></pc>
-        //
-        $isATagPairWithEmptyTextNode = str_contains($completeString, substr($node->node, 0, -2) . '></pc>');
-
-        if ($node->tagName === 'pc' && ($node->self_closed === false || $isATagPairWithEmptyTextNode)) {
-            $attributesMap = Map::instance($node->attributes);
-            $dataRefEnd = $attributesMap->getOrDefault('dataRefEnd', $attributesMap->get('dataRefStart'));
-
-            $dataRefEndMap[] = [
-                'id' => $attributesMap->get('id'),
-                'dataRefEnd' => $dataRefEnd,
-                'displayValue' => $this->getDisplayValueIfEnabled($node->attributes, 'dispEnd', 'equivEnd'),
+        if ($tagName === 'pc') {
+            $dataRefValue = isset($attributes['dataRefStart']) ? $this->map->get($attributes['dataRefStart']) : null;
+            [$id, $dispAttribute, $equivAttribute, $ctype, $upCountIdValue] = [
+                $attributes['id'] ?? null, 'dispStart', 'equivStart', CTypeEnum::PC_SELF_CLOSE_DATA_REF->value, '_1'
             ];
+        } else {
+            $dataRefName = $attributes['dataRef'] ?? null;
+            $dataRefValue = $dataRefName ? $this->map->get($dataRefName) : null;
+            $ctype = match ($tagName) {
+                'sc' => CTypeEnum::SC_DATA_REF->value,
+                'ec' => CTypeEnum::EC_DATA_REF->value,
+                default => CTypeEnum::PH_DATA_REF->value,
+            };
+            [$id, $dispAttribute, $equivAttribute, $upCountIdValue] = [$attributes['id'] ?? $dataRefName, 'disp', 'equiv', null];
         }
+
+        if (!$dataRefValue) {
+            return null;
+        }
+
+        return $this->getNewTagString(
+            $rawTag,
+            $id,
+            $this->getDisplayValueIfEnabled($attributes, $dispAttribute, $equivAttribute) ?? $dataRefValue,
+            $ctype,
+            $upCountIdValue
+        );
     }
 
     /**
-     * Replace opening <pc> tags with the correct reference in the $string
+     * Replace the opening <pc> tags with a dataRefStart (or only a dataRefEnd) and their closing </pc> tags.
+     *
+     * Each </pc> is paired with its opening <pc> through a stack, so an empty pair (<pc id="1" dataRefStart="d1"></pc>)
+     * and nested pairs are handled the same way. The closing tag takes dataRefEnd, falling back to dataRefStart.
      *
      * @param string $string
      *
      * @return string
-     * @throws DOMException
-     * @throws InvalidXmlException
-     * @throws XmlParsingException
      */
-    private function replaceOpeningPcTags(string $string): string
+    private function replacePcTagPairs(string $string): string
     {
-        // a slash is allowed only inside quoted attribute values (ex. dispEnd="[/b]"), so that self-closed tags are excluded.
-        // This applies without display values too: the pre-v4.2.0 regexp left such tags unconverted on one side only,
-        // so export QA saw a tag mismatch even when source and target tags were identical
-        preg_match_all('#<pc (?:[^>/"\']|"[^"]*"|\'[^\']*\')+>#iu', $string, $openingPcMatches);
+        $openingStack = [];
 
-        foreach ($openingPcMatches[0] as $match) {
-            $node = XmlParser::parse($match . '</pc>', true)[0]; // add a closing tag to not break XML integrity
+        return preg_replace_callback(
+            self::PC_PAIR_TOKEN_REGEX,
+            function (array $match) use (&$openingStack): string {
+                $rawTag = $match[0];
 
-            // CASE 1 - Missing `dataRefStart`
-            if (isset($node->attributes['dataRefEnd']) && !isset($node->attributes['dataRefStart'])) {
-                $node->attributes['dataRefStart'] = $node->attributes['dataRefEnd'];
-            }
+                if (str_starts_with($rawTag, '<!')) {
+                    return $rawTag;
+                }
 
-            // CASE 2 - Missing `dataRefEnd`
-            if (isset($node->attributes['dataRefStart']) && !isset($node->attributes['dataRefEnd'])) {
-                $node->attributes['dataRefEnd'] = $node->attributes['dataRefStart'];
-            }
+                if (strcasecmp($rawTag, '</pc>') === 0) {
+                    $opening = array_pop($openingStack);
 
-            if (isset($node->attributes['dataRefStart'])) {
-                $attributesMap = Map::instance($node->attributes);
-                $string = $this->replaceNewTagString(
-                    $match,
-                    $attributesMap->get('id'),
-                    $this->getDisplayValueIfEnabled($node->attributes, 'dispStart', 'equivStart') ?? $this->map->getOrDefault($node->attributes['dataRefStart'], 'NULL'),
+                    if (!isset($opening['dataRefEnd'])) {
+                        return $rawTag;
+                    }
+
+                    return $this->getNewTagString(
+                        '</pc>',
+                        $opening['id'],
+                        $opening['displayValue'] ?? $this->map->getOrDefault($opening['dataRefEnd'], 'NULL'),
+                        CTypeEnum::PC_CLOSE_DATA_REF->value,
+                        '_2'
+                    );
+                }
+
+                $attributes = self::getTagAttributes($rawTag);
+                $dataRefStart = $attributes['dataRefStart'] ?? $attributes['dataRefEnd'] ?? null;
+
+                $openingStack[] = [
+                    'id' => $attributes['id'] ?? null,
+                    'dataRefEnd' => $attributes['dataRefEnd'] ?? $dataRefStart,
+                    'displayValue' => $this->getDisplayValueIfEnabled($attributes, 'dispEnd', 'equivEnd'),
+                ];
+
+                if ($dataRefStart === null) {
+                    return $rawTag;
+                }
+
+                return $this->getNewTagString(
+                    $rawTag,
+                    $attributes['id'] ?? null,
+                    $this->getDisplayValueIfEnabled($attributes, 'dispStart', 'equivStart') ?? $this->map->getOrDefault($dataRefStart, 'NULL'),
                     CTypeEnum::PC_OPEN_DATA_REF->value,
-                    $string
+                    '_1'
                 );
-            }
-        }
-
-        return $string;
-    }
-
-    /**
-     * Replace closing </pc> tags with the correct reference in the $string
-     * thanks to $dataRefEndMap
-     *
-     * @param string $string
-     * @param ArrayList $dataRefEndMap
-     *
-     * @return string
-     */
-    private function replaceClosingPcTags(string $string, ArrayList $dataRefEndMap): string
-    {
-        preg_match_all('|</pc>|iu', $string, $closingPcMatches, PREG_OFFSET_CAPTURE);
-        $delta = 0;
-
-        foreach ($closingPcMatches[0] as $index => $match) {
-            $offset = $match[1];
-            $length = 5; // strlen of '</pc>'
-
-            $attr = $dataRefEndMap->get($index);
-            if (!empty($attr) && isset($attr['dataRefEnd'])) {
-                // conversion for opening <pc> tag
-                $completeTag = $this->getNewTagString(
-                    '</pc>',
-                    $attr['id'],
-                    $attr['displayValue'] ?? $this->map->getOrDefault($attr['dataRefEnd'], 'NULL'),
-                    CTypeEnum::PC_CLOSE_DATA_REF->value,
-                    '_2'
-                );
-
-                $realOffset = ($delta === 0) ? $offset : ($offset + $delta);
-                $string = (string)substr_replace($string, $completeTag, $realOffset, $length);
-                $delta = $delta + strlen($completeTag) - $length;
-            }
-        }
-
-        return $string;
+            },
+            $string
+        ) ?? $string;
     }
 
     /**
@@ -406,67 +330,46 @@ class DataRefReplacer
             return $string;
         }
 
-        /** @var ArrayObject<int, NodeShape> $html */
-        $html = XmlParser::parse($string, true);
+        // a malformed segment throws, as it always did
+        XmlParser::parse($string, true);
 
-        foreach ($html as $node) {
-            $string = $this->recursiveRestoreOriginalTags($node, $string);
-        }
+        // the original tag is taken literally: "$50", "${1}" or "\1" in one of its attributes must survive
+        return preg_replace_callback(
+            self::SELF_CLOSED_TAG_REGEX,
+            static function (array $match): string {
+                // only a Matecat layer 2 <ph> carries the original tag in x-orig: do not parse the others
+                if (($match[1] ?? null) !== 'ph' || !str_contains($match[0], 'x-orig=')) {
+                    return $match[0];
+                }
 
-        return $string;
+                $attributes = self::getTagAttributes($match[0]);
+
+                if (empty($attributes['x-orig']) || !CTypeEnum::isLayer2Constant($attributes['ctype'] ?? '')) {
+                    return $match[0];
+                }
+
+                return (string)base64_decode($attributes['x-orig']);
+            },
+            $string
+        ) ?? $string;
     }
 
     /**
-     * @param NodeShape $node
-     * @param string $string
+     * The decoded attributes of a single tag, as it is in the string: a self-closed tag or an opening tag
+     * (its closing tag is added here, to not break XML integrity).
      *
-     * @return string
+     * @param string $tag
+     *
+     * @return array<string,string>
+     * @throws DOMException
+     * @throws InvalidXmlException
+     * @throws XmlParsingException
      */
-    private function recursiveRestoreOriginalTags(object $node, string $string): string
+    public static function getTagAttributes(string $tag): array
     {
-        if ($node->has_children) {
-            foreach ($node->inner_html as $childNode) {
-                /** @var NodeShape $childNode */
-                $string = $this->recursiveRestoreOriginalTags($childNode, $string);
-            }
-        } else {
-            $nodeAttributesMap = Map::instance($node->attributes);
+        $xml = str_ends_with($tag, '/>') ? $tag : $tag . '</' . (preg_match('/^<([^\s>\/]+)/', $tag, $tagName) ? $tagName[1] : '') . '>';
 
-            if (!$nodeAttributesMap->get('x-orig')) {
-                return $string;
-            }
-
-            $cType = $nodeAttributesMap->get('ctype');
-
-            if (CTypeEnum::isLayer2Constant($cType ?? '')) {
-                return self::replaceFirstOccurrence($node->node, base64_decode($nodeAttributesMap->get('x-orig')), $string);
-            }
-        }
-
-        return $string;
-    }
-
-    /**
-     * Replace the first occurrence of $search, taking $replace literally.
-     *
-     * The restored original tag must not be a preg_replace() replacement: "$50", "${1}" or "\1" in one of its
-     * attributes (ex. disp="$50") would be read as backreferences and emptied.
-     *
-     * @param string $search
-     * @param string $replace
-     * @param string $subject
-     *
-     * @return string
-     */
-    private static function replaceFirstOccurrence(string $search, string $replace, string $subject): string
-    {
-        $position = strpos($subject, $search);
-
-        if ($position === false) {
-            return $subject;
-        }
-
-        return substr_replace($subject, $replace, $position, strlen($search));
+        return XmlParser::parse($xml, true)[0]->attributes ?? [];
     }
 
     /**
@@ -488,7 +391,8 @@ class DataRefReplacer
         $newTag = ['<ph'];
 
         if (isset($id)) {
-            $newTag[] = 'id="' . $id . $upCountIdValue . '"';
+            // the id is a decoded attribute value: escape it again, or a quote, an ampersand or a "<" in it breaks the tag
+            $newTag[] = 'id="' . htmlspecialchars($id . $upCountIdValue, ENT_QUOTES | ENT_XML1, 'UTF-8') . '"';
         }
 
         $newTag[] = 'ctype="' . $ctype . '"';
@@ -496,21 +400,6 @@ class DataRefReplacer
         $newTag[] = 'x-orig="' . base64_encode($actualNodeString) . '"';
 
         return implode(" ", $newTag) . '/>';
-    }
-
-    private function replaceNewTagString(
-        string $actualNodeString,
-        string $id,
-        string $dataRefValue,
-        string $ctype,
-        string $originalString,
-        ?string $upCountIdValue = '_1'
-    ): string {
-        return (string)str_replace(
-            $actualNodeString,
-            $this->getNewTagString($actualNodeString, $id, $dataRefValue, $ctype, $upCountIdValue),
-            $originalString
-        );
     }
 
 }

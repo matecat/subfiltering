@@ -713,4 +713,78 @@ class DataReplacerTest extends TestCase
 
         $this->assertEquals('Vas a recibir un crédito de hasta ' . $original . '*', $dataReplacer->restore($fromTheEditor));
     }
+
+    /**
+     * Tags are matched on the raw string: an attribute value is never compared with the re-serialization of the XML parser,
+     * which writes non-ASCII characters as character references, double quotes and single spaces.
+     *
+     * @return array<string,array{array<string,string>,string,int}>
+     */
+    public static function rawTagSpellingsProvider(): array
+    {
+        $map = ['d1' => '&lt;a href="x"&gt;', 'd2' => '&lt;/a&gt;'];
+
+        return [
+            'ph disp with raw UTF-8' => [$map, 'Rules at <ph dataRef="d1" disp="Condomínio" id="d1-1"/>.', 1],
+            'ph disp with a hex reference' => [$map, 'Rules at <ph dataRef="d1" disp="Condom&#xED;nio" id="d1-1"/>.', 1],
+            'ph disp with a decimal reference' => [$map, 'Rules at <ph dataRef="d1" disp="Condom&#237;nio" id="d1-1"/>.', 1],
+            'ph with single quotes' => [$map, "Rules at <ph dataRef='d1' disp='Condomínio' id='d1-1'/>.", 1],
+            'ph with extra spaces' => [$map, 'Rules at <ph  dataRef="d1"   disp="Condomínio" id="d1-1" />.', 1],
+            'ph with a non-ASCII id' => [$map, 'Rules at <ph dataRef="d1" id="ñ1"/>.', 1],
+            'ph with escaped characters in the id' => [$map, "Rules at <ph dataRef='d1' id='a\"b&amp;c&lt;d'/>.", 1],
+            'ph without disp, the same tag twice' => [$map, '<ph dataRef="d1" equiv="à" id="1"/> and <ph dataRef="d1" equiv="à" id="1"/>', 2],
+            'sc and ec' => [$map, '<sc id="1" dataRef="d1" disp="Condomínio"/>text<ec id="2" startRef="1" dataRef="d2" disp="fim é"/>', 2],
+            'self-closed pc' => [$map, 'Rules at <pc id="1" dataRefStart="d1" dispStart="Condomínio"/>.', 1],
+            'pc pair' => [$map, '<pc id="1" dataRefStart="d1" dataRefEnd="d2" dispStart="início" dispEnd="fim">Condomínio</pc>', 2],
+            'empty pc pair' => [$map, 'a <pc id="1" dataRefStart="d1" dataRefEnd="d2" dispStart="início"></pc> b', 2],
+            'nested pc pairs' => [
+                $map,
+                '<pc id="1" dataRefStart="d1" dataRefEnd="d2">a <pc id="2" dataRefStart="d1" dataRefEnd="d2" dispEnd="fé">b</pc> c</pc>',
+                4,
+            ],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('rawTagSpellingsProvider')]
+    public function replace_converts_every_spelling_of_a_tag_and_restore_gives_it_back_verbatim(array $map, string $string, int $tags): void
+    {
+        foreach ([true, false] as $useDisplayValues) {
+            $dataReplacer = new DataRefReplacer($map, $useDisplayValues);
+            $replaced = $dataReplacer->replace($string);
+
+            $this->assertSame($tags, substr_count($replaced, 'x-orig="'), $replaced);
+            $this->assertStringNotContainsString('dataRef', $replaced);
+            $this->assertSame($string, $dataReplacer->restore($replaced));
+        }
+    }
+
+    /**
+     * The tag of a segment converted from HTML: the original tag is kept byte by byte in x-orig and the disp is shown as it is
+     */
+    #[Test]
+    public function replace_keeps_a_non_ascii_disp_in_x_orig_and_equiv_text(): void
+    {
+        $dataRef = 'cv-a9a15e7316b4a306e6c30b9eb806da070d9e53c6669af81de4e6e27e100551dc';
+        $original = '<ph dataRef="' . $dataRef . '" disp="Condomínio Ritmos da Barra New Jazz" id="' . $dataRef . '-1"/>';
+        $dataReplacer = new DataRefReplacer([$dataRef => '&lt;a href="https://example.com"&gt;Condomínio&lt;/a&gt;']);
+
+        $expected = 'Important: Updated community rules at <ph id="' . $dataRef . '-1" ctype="' . CTypeEnum::PH_DATA_REF->value
+            . '" equiv-text="base64:' . base64_encode('Condomínio Ritmos da Barra New Jazz') . '" x-orig="' . base64_encode($original) . '"/>';
+
+        $this->assertSame($expected, $dataReplacer->replace('Important: Updated community rules at ' . $original));
+    }
+
+    #[Test]
+    public function tags_written_in_a_comment_or_in_a_cdata_section_are_left_as_text(): void
+    {
+        $dataReplacer = new DataRefReplacer(['d1' => '&lt;br/&gt;']);
+        $text = '<!-- <ph dataRef="d1" id="1"/> <pc id="2" dataRefStart="d1"> --><![CDATA[<ph dataRef="d1"/></pc>]]>';
+        $tag = '<ph dataRef="d1" id="3"/>';
+
+        $replaced = $dataReplacer->replace($text . $tag);
+
+        $this->assertStringStartsWith($text . '<ph id="3" ctype="' . CTypeEnum::PH_DATA_REF->value . '"', $replaced);
+        $this->assertSame($text . $tag, $dataReplacer->restore($replaced));
+    }
 }
