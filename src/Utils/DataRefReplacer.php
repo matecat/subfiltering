@@ -30,17 +30,17 @@ class DataRefReplacer
     private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']|"[^"]*"|\'[^\']*\')*)?';
 
     /**
-     * A comment or a CDATA section: matched first and left as it is, since a tag written in it is text.
+     * A comment, a CDATA section or a processing instruction: matched first and left as it is, since a tag written in it is text.
      */
-    private const string NOT_MARKUP_REGEX = '<!--.*?-->|<!\\[CDATA\\[.*?\\]\\]>';
+    private const string NOT_MARKUP_REGEX = '<!--.*?-->|<!\\[CDATA\\[.*?\\]\\]>|<\\?.*?\\?>';
 
     /**
-     * A self-closed tag (group 1 is its name; it is not set for a comment or a CDATA section).
+     * A self-closed tag (group 1 is its name; it is not set for the text matched by NOT_MARKUP_REGEX).
      */
     private const string SELF_CLOSED_TAG_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<(ph|sc|ec|pc)' . self::ATTRIBUTES_REGEX . '/>#su';
 
     /**
-     * An opening (not self-closed) <pc> tag or a closing </pc> tag, in document order (or a comment or a CDATA section).
+     * An opening (not self-closed) <pc> tag or a closing </pc> tag, in document order (or the text matched by NOT_MARKUP_REGEX).
      */
     private const string PC_PAIR_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<pc' . self::ATTRIBUTES_REGEX . '>|</pc>#isu';
 
@@ -270,7 +270,7 @@ class DataRefReplacer
             function (array $match) use (&$openingStack): string {
                 $rawTag = $match[0];
 
-                if (str_starts_with($rawTag, '<!')) {
+                if (str_starts_with($rawTag, '<!') || str_starts_with($rawTag, '<?')) {
                     return $rawTag;
                 }
 

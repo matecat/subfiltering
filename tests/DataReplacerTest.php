@@ -776,15 +776,32 @@ class DataReplacerTest extends TestCase
     }
 
     #[Test]
-    public function tags_written_in_a_comment_or_in_a_cdata_section_are_left_as_text(): void
+    public function tags_written_in_a_comment_a_cdata_section_or_a_processing_instruction_are_left_as_text(): void
     {
         $dataReplacer = new DataRefReplacer(['d1' => '&lt;br/&gt;']);
-        $text = '<!-- <ph dataRef="d1" id="1"/> <pc id="2" dataRefStart="d1"> --><![CDATA[<ph dataRef="d1"/></pc>]]>';
+        $text = '<!-- <ph dataRef="d1" id="1"/> <pc id="2" dataRefStart="d1"> --><![CDATA[<ph dataRef="d1"/></pc>]]>'
+            . '<?note <ph dataRef="d1"/> <pc id="fake"> ?>';
         $tag = '<ph dataRef="d1" id="3"/>';
 
         $replaced = $dataReplacer->replace($text . $tag);
 
         $this->assertStringStartsWith($text . '<ph id="3" ctype="' . CTypeEnum::PH_DATA_REF->value . '"', $replaced);
         $this->assertSame($text . $tag, $dataReplacer->restore($replaced));
+    }
+
+    /**
+     * A <pc> written in a processing instruction must not take the place of the real opening tag in the pairing
+     */
+    #[Test]
+    public function a_pc_in_a_processing_instruction_does_not_break_the_pairing(): void
+    {
+        $dataReplacer = new DataRefReplacer(['d1' => 'x']);
+        $string = '<pc id="1" dataRefStart="d1">x<?note <pc id="fake"> ?></pc>';
+
+        $replaced = $dataReplacer->replace($string);
+
+        $this->assertSame(2, substr_count($replaced, 'x-orig="'), $replaced);
+        $this->assertStringContainsString('<?note <pc id="fake"> ?>', $replaced);
+        $this->assertSame($string, $dataReplacer->restore($replaced));
     }
 }
