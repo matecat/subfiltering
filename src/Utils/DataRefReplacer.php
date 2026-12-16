@@ -42,7 +42,7 @@ class DataRefReplacer
     /**
      * An opening (not self-closed) <pc> tag or a closing </pc> tag, in document order (or the text matched by NOT_MARKUP_REGEX).
      */
-    private const string PC_PAIR_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<pc' . self::ATTRIBUTES_REGEX . '>|</pc>#isu';
+    private const string PC_PAIR_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<pc' . self::ATTRIBUTES_REGEX . '>|</pc\\s*>#isu';
 
     /**
      * @var Map
@@ -280,7 +280,7 @@ class DataRefReplacer
                     return $rawTag;
                 }
 
-                if (strcasecmp($rawTag, '</pc>') === 0) {
+                if (str_starts_with($rawTag, '</')) {
                     $opening = array_pop($openingStack);
 
                     if (!isset($opening['dataRefEnd'])) {
@@ -288,7 +288,7 @@ class DataRefReplacer
                     }
 
                     return $this->getNewTagString(
-                        '</pc>',
+                        $rawTag,
                         $opening['id'],
                         $opening['displayValue'] ?? $this->map->getOrDefault($opening['dataRefEnd'], 'NULL'),
                         CTypeEnum::PC_CLOSE_DATA_REF->value,

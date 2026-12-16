@@ -815,6 +815,22 @@ class DataReplacerTest extends TestCase
         $this->assertSame($original, $dataReplacer->restore($replaced));
     }
 
+    /**
+     * XML allows whitespace before the closing bracket of an end tag: the pair must still be converted as a whole
+     */
+    #[Test]
+    public function a_pc_pair_whose_closing_tag_has_whitespace_before_the_bracket_is_converted_and_restored(): void
+    {
+        $dataReplacer = new DataRefReplacer(['d1' => 'x']);
+        $original = "<pc id=\"1\" dataRefStart=\"d1\">x</pc \t>";
+
+        $replaced = $dataReplacer->replace($original);
+
+        $this->assertStringNotContainsString('</pc', $replaced);
+        $this->assertStringContainsString('ctype="' . CTypeEnum::PC_CLOSE_DATA_REF->value . '"', $replaced);
+        $this->assertSame($original, $dataReplacer->restore($replaced));
+    }
+
     #[Test]
     public function tags_written_in_a_comment_a_cdata_section_or_a_processing_instruction_are_left_as_text(): void
     {
