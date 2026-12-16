@@ -792,6 +792,8 @@ class DataReplacerTest extends TestCase
             'double escaped markup'                 => ['&amp;lt;b&amp;gt;', '&lt;b&gt;'],
             'double escaped ampersand'              => ['Tom &amp;amp; Jerry', 'Tom &amp; Jerry'],
             'plain ampersand'                       => ['Tom &amp; Jerry', 'Tom &amp; Jerry'],
+            'double escaped apostrophe'             => ['it&amp;amp;apos;s', 'it&apos;s'],
+            'apostrophe next to markup'             => ['&lt;b&gt; it&amp;amp;apos;s', '&lt;b&gt; it&apos;s'],
         ];
     }
 

@@ -155,7 +155,8 @@ class DataRefReplacer
     {
         $value = preg_replace('/&amp;([#a-zA-Z0-9]{1,20};)/u', '&$1', $value) ?? $value;
 
-        return htmlspecialchars($value, ENT_NOQUOTES, 'UTF-8', false);
+        // ENT_HTML5: the HTML 4.01 table does not know &apos;, which would then be escaped twice
+        return htmlspecialchars($value, ENT_NOQUOTES | ENT_HTML5, 'UTF-8', false);
     }
 
     /**
