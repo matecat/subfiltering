@@ -155,8 +155,12 @@ class DataRefReplacer
     {
         $value = preg_replace('/&amp;([#a-zA-Z0-9]{1,20};)/u', '&$1', $value) ?? $value;
 
-        // ENT_HTML5: the HTML 4.01 table does not know &apos;, which would then be escaped twice
-        return htmlspecialchars($value, ENT_NOQUOTES | ENT_HTML5, 'UTF-8', false);
+        // The HTML 4.01 table does not know &apos;, so it is kept aside: the HTML5 table would stop escaping a
+        // literal &angle; and the label would show ∠
+        return implode('&apos;', array_map(
+            static fn (string $part): string => htmlspecialchars($part, ENT_NOQUOTES, 'UTF-8', false),
+            explode('&apos;', $value)
+        ));
     }
 
     /**

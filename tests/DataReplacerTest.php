@@ -794,6 +794,7 @@ class DataReplacerTest extends TestCase
             'plain ampersand'                       => ['Tom &amp; Jerry', 'Tom &amp; Jerry'],
             'double escaped apostrophe'             => ['it&amp;amp;apos;s', 'it&apos;s'],
             'apostrophe next to markup'             => ['&lt;b&gt; it&amp;amp;apos;s', '&lt;b&gt; it&apos;s'],
+            'literal HTML5-only entity name'        => ['&amp;angle;', '&amp;angle;'],
         ];
     }
 
