@@ -142,7 +142,10 @@ class DataRefReplacer
 
     /**
      * XmlParser decodes attribute values, so re-encode them the same way xliff-parser encodes <originalData>:
-     * double escaped entities are decoded once, otherwise the special chars are escaped (quotes excluded).
+     * double escaped entities are decoded once, then the special chars are escaped (quotes excluded).
+     *
+     * The value is always escaped, the existing entities excluded: a disp holding a double escaped entity
+     * next to markup (disp="&lt;img src=x onerror=…&gt; &amp;amp;lt;") must not reach the editor as live markup.
      *
      * @param string $value
      *
@@ -150,9 +153,7 @@ class DataRefReplacer
      */
     private static function encodeDisplayValue(string $value): string
     {
-        if (preg_match('/&amp;[#a-zA-Z0-9]{1,20};/u', $value)) {
-            return preg_replace('/&amp;([#a-zA-Z0-9]{1,20};)/u', '&$1', $value) ?? $value;
-        }
+        $value = preg_replace('/&amp;([#a-zA-Z0-9]{1,20};)/u', '&$1', $value) ?? $value;
 
         return htmlspecialchars($value, ENT_NOQUOTES, 'UTF-8', false);
     }

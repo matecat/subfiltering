@@ -775,6 +775,43 @@ class DataReplacerTest extends TestCase
         $this->assertSame($expected, $dataReplacer->replace('Important: Updated community rules at ' . $original));
     }
 
+    /**
+     * A disp is shown by the editor, so its markup is always escaped: a double escaped entity next to it decodes once
+     * and must not switch the escaping off
+     *
+     * @return array<string, array{string, string}>
+     */
+    public static function dispMarkupProvider(): array
+    {
+        return [
+            'markup'                                => ['&lt;img src=x onerror=alert(1)&gt;', '&lt;img src=x onerror=alert(1)&gt;'],
+            'markup next to a double escaped entity' => [
+                '&lt;img src=x onerror=alert(1)&gt; &amp;amp;lt;',
+                '&lt;img src=x onerror=alert(1)&gt; &lt;',
+            ],
+            'double escaped markup'                 => ['&amp;lt;b&amp;gt;', '&lt;b&gt;'],
+            'double escaped ampersand'              => ['Tom &amp;amp; Jerry', 'Tom &amp; Jerry'],
+            'plain ampersand'                       => ['Tom &amp; Jerry', 'Tom &amp; Jerry'],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('dispMarkupProvider')]
+    public function the_disp_shown_in_the_editor_never_carries_live_markup(string $disp, string $expectedEquivText): void
+    {
+        $original = '<ph id="1" dataRef="d1" disp="' . $disp . '"/>';
+        $dataReplacer = new DataRefReplacer(['d1' => '&lt;br/&gt;']);
+
+        $replaced = $dataReplacer->replace($original);
+
+        $this->assertSame(
+            '<ph id="1" ctype="' . CTypeEnum::PH_DATA_REF->value . '" equiv-text="base64:' . base64_encode($expectedEquivText)
+            . '" x-orig="' . base64_encode($original) . '"/>',
+            $replaced
+        );
+        $this->assertSame($original, $dataReplacer->restore($replaced));
+    }
+
     #[Test]
     public function tags_written_in_a_comment_a_cdata_section_or_a_processing_instruction_are_left_as_text(): void
     {
