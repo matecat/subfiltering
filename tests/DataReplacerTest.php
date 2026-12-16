@@ -7,6 +7,7 @@ use Matecat\SubFiltering\Utils\DataRefReplacer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class DataReplacerTest extends TestCase
 {
@@ -859,5 +860,226 @@ class DataReplacerTest extends TestCase
         $this->assertSame(2, substr_count($replaced, 'x-orig="'), $replaced);
         $this->assertStringContainsString('<?note <pc id="fake"> ?>', $replaced);
         $this->assertSame($string, $dataReplacer->restore($replaced));
+    }
+
+    private function getPcMapReplacer(): DataRefReplacer
+    {
+        return new DataRefReplacer(['d1' => '&lt;br/&gt;', 'd2' => '&lt;b&gt;', 'd3' => '&lt;/b&gt;']);
+    }
+
+    /**
+     * A Matecat layer 2 <ph> with the given ctype and x-orig, between two words
+     */
+    private static function getLayer2Ph(string $ctype, string $xOrig): string
+    {
+        return 'a <ph id="1" ctype="' . $ctype . '" equiv-text="base64:eA==" x-orig="' . $xOrig . '"/> b';
+    }
+
+    /**
+     * Runs $test with a lower pcre.backtrack_limit (and the JIT off when it is 1), then puts the settings back
+     */
+    private static function withBacktrackLimit(?int $backtrackLimit, callable $test): void
+    {
+        if ($backtrackLimit === null) {
+            $test();
+
+            return;
+        }
+
+        $jit = ini_get('pcre.jit');
+        $limit = ini_get('pcre.backtrack_limit');
+
+        try {
+            ini_set('pcre.backtrack_limit', (string)$backtrackLimit);
+            ini_set('pcre.jit', $backtrackLimit === 1 ? '0' : (string)$jit);
+            $test();
+        } finally {
+            ini_set('pcre.jit', (string)$jit);
+            ini_set('pcre.backtrack_limit', (string)$limit);
+        }
+    }
+
+    /**
+     * Every tag converts and the round trip holds: a long attribute area must not exhaust the PCRE JIT stack, a long
+     * comment, CDATA section or processing instruction must not exhaust the backtrack limit (lowered here, so the
+     * strings stay small)
+     */
+    #[Test]
+    #[DataProvider('roundTripProvider')]
+    public function every_tag_is_replaced_and_restored(string $string, int $expectedTags, ?int $backtrackLimit = null): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+
+        self::withBacktrackLimit($backtrackLimit, function () use ($dataReplacer, $string, $expectedTags): void {
+            $replaced = $dataReplacer->replace($string);
+
+            $this->assertSame($expectedTags, substr_count($replaced, 'x-orig="'));
+            $this->assertSame($string, $dataReplacer->restore($replaced));
+        });
+    }
+
+    /**
+     * @return array<string,array{0:string,1:int,2?:int}>
+     */
+    public static function roundTripProvider(): array
+    {
+        $content = str_repeat('x', 20000);
+
+        return [
+            'a long attribute area' => ['ok <ph id="9" dataRef="d1"/> <ph id="1"' . str_repeat(' ', 12000) . 'dataRef="d1"/> end', 2],
+            'a long comment' => ['a <!--' . $content . '--> <ph id="1" dataRef="d1"/> <pc id="2" dataRefStart="d2" dataRefEnd="d3">b</pc>', 3, 10000],
+            'a long CDATA section' => ['a <![CDATA[' . $content . ']]> <ph id="1" dataRef="d1"/>', 1, 10000],
+            'a long processing instruction' => ['a <?pi ' . $content . '?> <ph id="1" dataRef="d1"/>', 1, 10000],
+            'closing markers next to brackets' => ['a <!-- x -> - --> <![CDATA[ ]]]> <?pi ??> <ph id="1" dataRef="d1"/>', 1],
+            'a ">" in a quoted value' => [
+                'a <ph id="1" dataRef="d1" disp="x>y"/> <pc id="2" dataRefStart="d2" dataRefEnd="d3" dispStart="[b>" dispEnd="[/b]">b</pc >',
+                3
+            ],
+            'spaces around "="' => ['a <ph id="1" dataRef = "d1"/> <pc id="2" dataRefStart' . "\t" . '=\'d2\' dataRefEnd="d3">b</pc> c', 3],
+        ];
+    }
+
+    /**
+     * A long tag next to the layer 2 tags must not make restore() return them unchanged
+     */
+    #[Test]
+    public function restore_is_not_stopped_by_a_tag_with_a_long_attribute_area(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $string = 'Hi <pc id="1" dataRefStart="d2" dataRefEnd="d3">bold</pc> end';
+        $longTag = ' <ph id="p"' . str_repeat(' ', 12000) . '/>';
+
+        $this->assertSame($string . $longTag, $dataReplacer->restore($dataReplacer->replace($string) . $longTag));
+    }
+
+    /**
+     * A PCRE failure must not be hidden: replace() keeps the segment as it is, restore() throws instead of handing back
+     * layer 2 tags
+     */
+    #[Test]
+    public function a_pcre_failure_is_not_hidden(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $string = 'Hi <ph id="1" dataRef="d1"/> <pc id="2" dataRefStart="d2" dataRefEnd="d3">b</pc> end';
+        $replaced = $dataReplacer->replace($string);
+
+        self::withBacktrackLimit(1, function () use ($dataReplacer, $string, $replaced): void {
+            $this->assertSame($string, $dataReplacer->replace($string));
+
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Tag matching failed: Backtrack limit exhausted');
+            $dataReplacer->restore($replaced);
+        });
+    }
+
+    /**
+     * Only the tag a ctype was made from is restored from x-orig: anything else stays a layer 2 <ph>
+     */
+    #[Test]
+    #[DataProvider('notTheOriginalTagProvider')]
+    public function restore_keeps_a_layer_2_ph_whose_x_orig_is_not_the_tag_of_its_ctype(string $ctype, string $xOrig): void
+    {
+        $string = self::getLayer2Ph($ctype, $xOrig);
+
+        $this->assertSame($string, $this->getPcMapReplacer()->restore($string));
+    }
+
+    /**
+     * @return array<string,array{string,string}>
+     */
+    public static function notTheOriginalTagProvider(): array
+    {
+        $ph = CTypeEnum::PH_DATA_REF->value;
+
+        return [
+            'markup' => [$ph, base64_encode('<img src=x onerror=alert(1)>')],
+            'text' => [$ph, base64_encode('plain text')],
+            'two tags' => [$ph, base64_encode('<ph id="1"/><ph id="2"/>')],
+            'a tag and text' => [$ph, base64_encode('<ph id="1"/>x')],
+            'invalid base64' => [$ph, 'PHBoIGlkPSIxIi8+!!'],
+            'an opening pc for a ph' => [$ph, base64_encode('<pc id="1" dataRefStart="d2">')],
+            'a ph for a closing pc' => [CTypeEnum::PC_CLOSE_DATA_REF->value, base64_encode('<ph id="1"/>')],
+            'a self-closed pc for an opening pc' => [CTypeEnum::PC_OPEN_DATA_REF->value, base64_encode('<pc id="1" dataRefStart="d2"/>')],
+            'an upper case tag' => [$ph, base64_encode('<PH id="1" dataRef="d1"/>')],
+            'markup in the attribute area' => [$ph, base64_encode('<ph <img src=x onerror=alert(1)/>')],
+            'an unquoted value' => [$ph, base64_encode('<ph id=1/>')],
+            'a "<" in a value' => [$ph, base64_encode('<ph id="<b>"/>')],
+            'a bare "&"' => [$ph, base64_encode('<ph id="a & b"/>')],
+            'no space between attributes' => [$ph, base64_encode('<ph id="1"dataRef="d1"/>')],
+            'markup for a no-dataRef ph' => [CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, base64_encode('<img src=x onerror=alert(1)>')],
+            'a ph for a no-dataRef opening pc' => [CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value, base64_encode('<ph id="1"/>')],
+            'an opening pc for a no-dataRef closing pc' => [CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value, base64_encode('<pc id="1">')],
+            'a ctype without an original tag' => [CTypeEnum::ORIGINAL_X->value, base64_encode('<ph id="1"/>')],
+        ];
+    }
+
+    /**
+     * Whitespace between the attributes of the original tag (a newline included) is not a reason to refuse it
+     */
+    #[Test]
+    #[DataProvider('originalTagProvider')]
+    public function restore_writes_back_the_original_tag_of_each_ctype(string $originalTag, string $ctype): void
+    {
+        $this->assertSame(
+            'a ' . $originalTag . ' b',
+            $this->getPcMapReplacer()->restore(self::getLayer2Ph($ctype, base64_encode($originalTag)))
+        );
+    }
+
+    /**
+     * @return array<string,array{string,string}>
+     */
+    public static function originalTagProvider(): array
+    {
+        return [
+            'ph with a newline' => ['<ph id="1"' . "\n" . 'dataRef="d1"/>', CTypeEnum::PH_DATA_REF->value],
+            'sc with a tab' => ["<sc\tid='1' dataRef='d1'/>", CTypeEnum::SC_DATA_REF->value],
+            'ec' => ['<ec id="1" dataRef="d1"/>', CTypeEnum::EC_DATA_REF->value],
+            'self-closed pc' => ['<pc id="1" dataRefStart="d1"/>', CTypeEnum::PC_SELF_CLOSE_DATA_REF->value],
+            'opening pc' => ['<pc id="1"' . "\r\n" . 'dataRefStart="d2">', CTypeEnum::PC_OPEN_DATA_REF->value],
+            'closing pc' => ['</pc>', CTypeEnum::PC_CLOSE_DATA_REF->value],
+            'closing pc with a space' => ['</pc >', CTypeEnum::PC_CLOSE_DATA_REF->value],
+            'references and a ">" in the values' => ['<ph id="1" disp=\'&lt;b&gt; &amp; &#xED; &#237;\' equiv="a>b"/>', CTypeEnum::PH_DATA_REF->value],
+            'no-dataRef ph' => ['<ph id="1" disp="x"/>', CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value],
+            'no-dataRef opening pc' => ['<pc id="1" dispStart="[b]">', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value],
+            'no-dataRef self-closed pc' => ['<pc id="1" dispStart="[b]"/>', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value],
+            'no-dataRef closing pc' => ['</pc>', CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value],
+        ];
+    }
+
+    /**
+     * A layer 2 <ph> already written in the source is not decoded into its x-orig on the way back
+     */
+    #[Test]
+    public function a_layer_2_ph_in_the_source_survives_the_round_trip(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $string = 'x <ph ctype="' . CTypeEnum::PH_DATA_REF->value . '" x-orig="PGI+"/> y';
+
+        $this->assertSame($string, $dataReplacer->restore($dataReplacer->replace($string)));
+    }
+
+    /**
+     * XML names are case-sensitive: <PC> is not a <pc>, as it is not for the self-closed tags
+     */
+    #[Test]
+    public function an_upper_case_pc_is_not_replaced(): void
+    {
+        $string = '<PC id="1" dataRefStart="d2" dataRefEnd="d3">x</PC> <PC id="2" dataRefStart="d2"/>';
+
+        $this->assertSame($string, $this->getPcMapReplacer()->replace($string));
+    }
+
+    /**
+     * XML allows spaces around the "=" of an attribute
+     */
+    #[Test]
+    public function a_data_ref_with_spaces_around_the_equal_sign_is_replaced(): void
+    {
+        $this->assertSame(
+            'a <ph id="1" ctype="' . CTypeEnum::PH_DATA_REF->value . '" equiv-text="base64:' . base64_encode('&lt;br/&gt;') . '" x-orig="'
+            . base64_encode('<ph id="1" dataRef = "d1"/>') . '"/> b',
+            $this->getPcMapReplacer()->replace('a <ph id="1" dataRef = "d1"/> b')
+        );
     }
 }

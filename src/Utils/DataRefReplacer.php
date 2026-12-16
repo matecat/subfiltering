@@ -15,6 +15,7 @@ use Matecat\SubFiltering\Enum\CTypeEnum;
 use Matecat\XmlParser\Exception\InvalidXmlException;
 use Matecat\XmlParser\Exception\XmlParsingException;
 use Matecat\XmlParser\XmlParser;
+use RuntimeException;
 
 /**
  * Tags are always located on the raw string (regular expressions with byte offsets) and only the matched tag is parsed
@@ -26,13 +27,17 @@ class DataRefReplacer
 {
     /**
      * The attributes of a tag. A slash or a ">" is allowed only inside quoted attribute values (ex. dispEnd="[/b]").
+     *
+     * Every loop is possessive: PCRE keeps no backtrack point per character, so a tag with a very long attribute area
+     * does not exhaust the JIT stack. The three branches start with different characters, so the matches stay the same.
      */
-    private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']|"[^"]*"|\'[^\']*\')*)?';
+    private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']++|"[^"]*+"|\'[^\']*+\')*+)?';
 
     /**
      * A comment, a CDATA section or a processing instruction: matched first and left as it is, since a tag written in it is text.
+     * Each one is a possessive loop that stops at its closing marker (a lazy ".*?" exhausts the backtrack limit on a long comment).
      */
-    private const string NOT_MARKUP_REGEX = '<!--.*?-->|<!\\[CDATA\\[.*?\\]\\]>|<\\?.*?\\?>';
+    private const string NOT_MARKUP_REGEX = '<!--(?:[^-]++|-(?!->))*+-->|<!\\[CDATA\\[(?:[^\\]]++|\\](?!\\]>))*+\\]\\]>|<\\?(?:[^?]++|\\?(?!>))*+\\?>';
 
     /**
      * A self-closed tag (group 1 is its name; it is not set for the text matched by NOT_MARKUP_REGEX).
@@ -42,7 +47,24 @@ class DataRefReplacer
     /**
      * An opening (not self-closed) <pc> tag or a closing </pc> tag, in document order (or the text matched by NOT_MARKUP_REGEX).
      */
-    private const string PC_PAIR_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<pc' . self::ATTRIBUTES_REGEX . '>|</pc\\s*>#isu';
+    private const string PC_PAIR_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<pc' . self::ATTRIBUTES_REGEX . '>|' . self::PC_CLOSING_TAG_REGEX . '#su';
+
+    /**
+     * A closing </pc> tag.
+     */
+    private const string PC_CLOSING_TAG_REGEX = '</pc\\s*>';
+
+    /**
+     * An entity or a character reference ("#" is escaped: it is the delimiter of the regexes this is part of).
+     */
+    private const string XML_REFERENCE_REGEX = '&(?:\\#[0-9]++|\\#x[0-9a-fA-F]++|[A-Za-z_][\\w.\\-]*+);';
+
+    /**
+     * The attributes of a tag, by the XML grammar: a name, "=" and a quoted value with no "<" and only escaped "&",
+     * each one after whitespace. Used to check x-orig, which is not part of the parsed segment.
+     */
+    private const string XML_ATTRIBUTES_REGEX = '(?:\\s++[A-Za-z_:][\\w:.\\-]*+\\s*+=\\s*+(?:"(?:[^"<&]++|' . self::XML_REFERENCE_REGEX
+        . ')*+"|\'(?:[^\'<&]++|' . self::XML_REFERENCE_REGEX . ')*+\'))*+\\s*+';
 
     /**
      * @var Map
@@ -96,7 +118,7 @@ class DataRefReplacer
 
             // 2. Replace <pc> ... </pc> pairs
             $string = $this->replacePcTagPairs($string);
-        } catch (Exception) { // @codeCoverageIgnore
+        } catch (Exception) {
             // if something fails here, do not throw an exception and return the original string instead
         } finally {
             return $string;
@@ -170,7 +192,8 @@ class DataRefReplacer
      */
     private function hasAnyDataRefAttribute(string $string): bool
     {
-        return (bool)preg_match('/(dataRef|dataRefStart|dataRefEnd)=[\'"][^\'"]*[\'"]/', $string);
+        // XML allows spaces around "="
+        return (bool)preg_match('/\bdataRef(?:Start|End)?\s*=\s*[\'"]/', $string);
     }
 
     /**
@@ -203,11 +226,29 @@ class DataRefReplacer
      */
     private function replaceSelfClosedTags(string $string): string
     {
-        return preg_replace_callback(
+        return self::failOnPcreError(preg_replace_callback(
             self::SELF_CLOSED_TAG_REGEX,
             fn(array $match): string => isset($match[1]) ? $this->getNewSelfClosedTagString($match[0], $match[1]) ?? $match[0] : $match[0],
             $string
-        ) ?? $string;
+        ));
+    }
+
+    /**
+     * preg_replace_callback() returns null when PCRE fails (ex. a backtrack or JIT stack limit): never hide it by
+     * returning the input, or restore() hands back a string with Matecat layer 2 tags still in it.
+     *
+     * @param string|null $result
+     *
+     * @return string
+     * @throws RuntimeException
+     */
+    private static function failOnPcreError(?string $result): string
+    {
+        if ($result === null) {
+            throw new RuntimeException('Tag matching failed: ' . preg_last_error_msg());
+        }
+
+        return $result;
     }
 
     /**
@@ -271,7 +312,7 @@ class DataRefReplacer
     {
         $openingStack = [];
 
-        return preg_replace_callback(
+        return self::failOnPcreError(preg_replace_callback(
             self::PC_PAIR_TOKEN_REGEX,
             function (array $match) use (&$openingStack): string {
                 $rawTag = $match[0];
@@ -318,7 +359,7 @@ class DataRefReplacer
                 );
             },
             $string
-        ) ?? $string;
+        ));
     }
 
     /**
@@ -328,6 +369,7 @@ class DataRefReplacer
      * @throws DOMException
      * @throws InvalidXmlException
      * @throws XmlParsingException
+     * @throws RuntimeException
      */
     public function restore(string $string): string
     {
@@ -340,7 +382,7 @@ class DataRefReplacer
         XmlParser::parse($string, true);
 
         // the original tag is taken literally: "$50", "${1}" or "\1" in one of its attributes must survive
-        return preg_replace_callback(
+        return self::failOnPcreError(preg_replace_callback(
             self::SELF_CLOSED_TAG_REGEX,
             static function (array $match): string {
                 // only a Matecat layer 2 <ph> carries the original tag in x-orig: do not parse the others
@@ -349,15 +391,48 @@ class DataRefReplacer
                 }
 
                 $attributes = self::getTagAttributes($match[0]);
+                $originalTagRegex = self::getOriginalTagRegex($attributes['ctype'] ?? '');
 
-                if (empty($attributes['x-orig']) || !CTypeEnum::isLayer2Constant($attributes['ctype'] ?? '')) {
+                if (empty($attributes['x-orig']) || $originalTagRegex === null) {
                     return $match[0];
                 }
 
-                return (string)base64_decode($attributes['x-orig']);
+                $original = base64_decode($attributes['x-orig'], true);
+
+                // x-orig must hold exactly the tag its ctype was made from: anything else is not written to the target
+                return $original !== false && preg_match($originalTagRegex, $original) ? $original : $match[0];
             },
             $string
-        ) ?? $string;
+        ));
+    }
+
+    /**
+     * The only tag a layer 2 ctype can be made from, so x-orig cannot write anything else to the target:
+     * replace() writes the *_data_ref ctypes, the DataRefReplace filter the x-original_* ones. Null for any other ctype.
+     *
+     * The attributes follow the XML grammar (ATTRIBUTES_REGEX only has to find a tag in a string that is already
+     * well-formed, so it accepts an unquoted "<" or "&").
+     *
+     * @param string $ctype
+     *
+     * @return string|null
+     */
+    private static function getOriginalTagRegex(string $ctype): ?string
+    {
+        $attributes = self::XML_ATTRIBUTES_REGEX;
+
+        $tag = match (CTypeEnum::tryFrom($ctype)) {
+            CTypeEnum::PH_DATA_REF, CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF => '<ph' . $attributes . '/>',
+            CTypeEnum::SC_DATA_REF => '<sc' . $attributes . '/>',
+            CTypeEnum::EC_DATA_REF => '<ec' . $attributes . '/>',
+            CTypeEnum::PC_SELF_CLOSE_DATA_REF => '<pc' . $attributes . '/>',
+            CTypeEnum::PC_OPEN_DATA_REF => '<pc' . $attributes . '>',
+            CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF => '<pc' . $attributes . '/?>',
+            CTypeEnum::PC_CLOSE_DATA_REF, CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF => self::PC_CLOSING_TAG_REGEX,
+            default => null,
+        };
+
+        return $tag === null ? null : '#^' . $tag . '\\z#su';
     }
 
     /**
