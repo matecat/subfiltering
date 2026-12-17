@@ -250,8 +250,11 @@ $restored = $dataReplacer->restore($string);
   | `x-original_pc_open` | `<pc ...>` or `<pc .../>` |
   | `x-pc_close_data_ref`, `x-original_pc_close` | `</pc>` |
 
-  The `x-original_*` rows are checked by `DataRefReplacer::restore()` only: a tag it keeps is then restored by the `DataRefRestore`
-  filter without this check (see issue #62).
+  The same check (`DataRefReplacer::isOriginalTag()`) runs wherever a layer 2 tag is written back: in the `DataRefRestore`
+  filter for the `x-original_*` rows (`x-orig`, or `equiv-text` when there is no `x-orig`), and in `MateCatCustomPHToOriginalValue`
+  for an `mtc_N` `<ph>` with any of these ctypes. The `DataRefReplace` filter runs it before converting a tag without a dataRef
+  correspondence, so it never makes a layer 2 tag that would not be written back: such a tag stays as it is, and if one
+  opening `<pc>` fails, no `<pc>` of the segment is converted, so the pairs stay balanced.
 
 - `restore()` throws `RuntimeException` when PCRE fails on the segment (ex. `Backtrack limit exhausted`), instead of returning
   a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML.

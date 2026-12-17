@@ -10,6 +10,8 @@
 namespace Matecat\SubFiltering\Filters;
 
 use Matecat\SubFiltering\Commons\AbstractHandler;
+use Matecat\SubFiltering\Enum\CTypeEnum;
+use Matecat\SubFiltering\Utils\DataRefReplacer;
 
 class MateCatCustomPHToOriginalValue extends AbstractHandler
 {
@@ -41,7 +43,11 @@ class MateCatCustomPHToOriginalValue extends AbstractHandler
             PREG_SET_ORDER
         ); // Ungreedy
         foreach ($html as $subfilter_tag) {
-            $segment = str_replace($subfilter_tag[0], base64_decode($subfilter_tag[2]), $segment);
+            $value = $this->decode($subfilter_tag[1], $subfilter_tag[2]);
+
+            if ($value !== null) {
+                $segment = str_replace($subfilter_tag[0], $value, $segment);
+            }
         }
 
         return $segment;
@@ -69,11 +75,31 @@ class MateCatCustomPHToOriginalValue extends AbstractHandler
             /*
              * This code tries to handle xliff/html tags (encoded) inside an xliff.
              */
-            $value = base64_decode($subfilter_tag[2]);
-            $segment = str_replace($subfilter_tag[0], $value, $segment);
+            $value = $this->decode($subfilter_tag[1], $subfilter_tag[2]);
+
+            if ($value !== null) {
+                $segment = str_replace($subfilter_tag[0], $value, $segment);
+            }
         }
 
         return $segment;
+    }
+
+    /**
+     * A filtered block can hold anything, but a dataRef ctype (x-ph_data_ref, x-original_pc_open, ...) is made from one
+     * XLIFF tag only: any other value is not what the DataRef filters wrote, so the <ph> stays as it is.
+     * The ctype is matched case-insensitively above, so it is lowered here, or an upper case ctype would skip the check.
+     *
+     * @param string $ctype
+     * @param string $base64
+     *
+     * @return string|null the decoded value, or null when the <ph> must stay as it is
+     */
+    private function decode(string $ctype, string $base64): ?string
+    {
+        $ctype = strtolower($ctype);
+
+        return CTypeEnum::isLayer2Constant($ctype) ? DataRefReplacer::decodeOriginalTag($ctype, $base64) : base64_decode($base64);
     }
 
 }

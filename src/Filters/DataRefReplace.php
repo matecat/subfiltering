@@ -72,7 +72,7 @@ class DataRefReplace extends AbstractHandler
                     $this->getMatecatPhTag(
                         CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF,
                         $phTag,
-                        DataRefReplacer::getDisplayValue($this->getTagAttributes($phTag), 'disp', 'equiv')
+                        DataRefReplacer::getDisplayValue(DataRefReplacer::getTagAttributes($phTag), 'disp', 'equiv')
                     ),
                     $segment,
                     1 // replace ONLY ONE occurrence
@@ -94,6 +94,11 @@ class DataRefReplace extends AbstractHandler
      */
     private function isAValidPhTag(string $phTag): bool
     {
+        // DataRefRestore writes back only the tag this ctype is made from: never make a layer 2 tag it would keep
+        if (!DataRefReplacer::isOriginalTag(CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, $phTag)) {
+            return false;
+        }
+
         try {
             $parsed = XmlParser::parse($phTag, true);
 
@@ -139,6 +144,14 @@ class DataRefReplace extends AbstractHandler
             return $segment;
         }
 
+        // DataRefRestore writes back only an opening tag it can check: if one would stay a Matecat <ph>, no pc tag is
+        // converted, or the opening and closing tags would no longer pair up
+        foreach ($openingPcTags[0] as $openingPcTag) {
+            if (!DataRefReplacer::isOriginalTag(CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value, $openingPcTag)) {
+                return $segment;
+            }
+        }
+
         $closingPcDisplayValues = $this->getClosingPcDisplayValues($segment);
 
         foreach ($openingPcTags[0] as $openingPcTag) {
@@ -147,7 +160,7 @@ class DataRefReplace extends AbstractHandler
                 $this->getMatecatPhTag(
                     CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF,
                     $openingPcTag,
-                    DataRefReplacer::getDisplayValue($this->getTagAttributes($openingPcTag), 'dispStart', 'equivStart')
+                    DataRefReplacer::getDisplayValue(DataRefReplacer::getTagAttributes($openingPcTag), 'dispStart', 'equivStart')
                 ),
                 $segment,
                 1
@@ -188,25 +201,11 @@ class DataRefReplace extends AbstractHandler
             if (str_starts_with($pcTag, '</')) {
                 $displayValues[] = array_pop($openingStack);
             } elseif (!str_ends_with($pcTag, '/>')) {
-                $openingStack[] = DataRefReplacer::getDisplayValue($this->getTagAttributes($pcTag), 'dispEnd', 'equivEnd');
+                $openingStack[] = DataRefReplacer::getDisplayValue(DataRefReplacer::getTagAttributes($pcTag), 'dispEnd', 'equivEnd');
             }
         }
 
         return $displayValues;
-    }
-
-    /**
-     * @param string $tag a self-closed tag or an opening tag
-     *
-     * @return array<string,string>
-     */
-    private function getTagAttributes(string $tag): array
-    {
-        try {
-            return DataRefReplacer::getTagAttributes($tag);
-        } catch (Exception) {
-            return [];
-        }
     }
 
     /**

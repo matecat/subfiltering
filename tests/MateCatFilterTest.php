@@ -2290,4 +2290,76 @@ class MateCatFilterTest extends TestCase
         $this->assertEquals($segment, $filter->fromLayer2ToLayer0($segmentL2));
         $this->assertEquals($segment, $filter->fromLayer1ToLayer0($filter->fromLayer0ToLayer1($segment)));
     }
+
+    /**
+     * A layer 2 <ph> with a dataRef ctype is written back only as the tag its ctype is made from: anything else in its
+     * x-orig or equiv-text stays a <ph>, so a forged one cannot write an unbalanced XLIFF tag into the target (#62)
+     *
+     * @throws Exception
+     */
+    #[DataProvider('forgedLayer2TagProvider')]
+    public function testAForgedLayer2TagIsNotWrittenBack(array $dataRefMap, string $ctype, string $value, bool $inXOrig): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', $dataRefMap);
+        $ph = '<ph id="mtc_1" ctype="' . $ctype . '" '
+            . ($inXOrig ? 'equiv-text="base64:eA==" x-orig="' . base64_encode($value) . '"' : 'equiv-text="base64:' . base64_encode($value) . '"')
+            . '/>';
+
+        $this->assertStringContainsString('<ph id="mtc_1" ctype="' . $ctype . '"', $filter->fromLayer2ToLayer0('a ' . $ph . ' b'));
+    }
+
+    /**
+     * @return array<string,array{array<string,string>,string,string,bool}>
+     */
+    public static function forgedLayer2TagProvider(): array
+    {
+        $cases = [];
+
+        foreach (['with a dataRef map' => ['d1' => 'x'], 'without a dataRef map' => []] as $mapName => $map) {
+            foreach (['x-orig' => true, 'equiv-text' => false] as $attribute => $inXOrig) {
+                $cases["a pc for a no-dataRef ph, in $attribute, $mapName"] = [$map, CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, '<pc id="z">', $inXOrig];
+                $cases["an mrk for a no-dataRef opening pc, in $attribute, $mapName"] = [$map, CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value, '<mrk mid="1">', $inXOrig];
+                $cases["an opening pc for a no-dataRef closing pc, in $attribute, $mapName"] = [$map, CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value, '<pc id="z">', $inXOrig];
+                $cases["a control character, in $attribute, $mapName"] = [$map, CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, "<ph id=\"2\" disp=\"a\x01\"/>", $inXOrig];
+                $cases["a pc for a data ref ph, in $attribute, $mapName"] = [$map, CTypeEnum::PH_DATA_REF->value, '<pc id="z">', $inXOrig];
+                $cases["an upper case ctype, in $attribute, $mapName"] = [$map, 'X-ORIGINAL_PH_NO_DATA_REF', '<pc id="z">', $inXOrig];
+            }
+        }
+
+        return $cases;
+    }
+
+    /**
+     * A tag without a dataRef that would not be written back is not converted: it stays as it is, and the segment
+     * round-trips. If one opening <pc> fails, no <pc> of the segment is converted, so the pairs stay balanced (#62)
+     *
+     * @throws Exception
+     */
+    #[DataProvider('noDataRefTagThatWouldNotBeRestoredProvider')]
+    public function testANoDataRefTagThatWouldNotBeRestoredIsNotConverted(array $dataRefMap, string $segment): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', $dataRefMap);
+        $segmentL2 = $filter->fromLayer0ToLayer2($segment);
+
+        $this->assertStringNotContainsString('x-original', $segmentL2);
+        $this->assertEquals($segment, $filter->fromLayer2ToLayer0($segmentL2));
+    }
+
+    /**
+     * @return array<string,array{array<string,string>,string}>
+     */
+    public static function noDataRefTagThatWouldNotBeRestoredProvider(): array
+    {
+        $cases = [];
+
+        foreach (['with a dataRef map' => ['d1' => 'x'], 'without a dataRef map' => []] as $mapName => $map) {
+            $cases["a ph with a control character reference, $mapName"] = [$map, 'a <ph id="2" disp="x&#x1;y"/> b'];
+            $cases["a pc with a raw control character, $mapName"] = [$map, "a <pc id=\"2\" dispStart=\"x\x01\">t</pc> b"];
+            $cases["a pc with a control character after a good pc, $mapName"] = [$map, 'a <pc id="1">t</pc> <pc id="2" dispStart="&#x2;">u</pc> b'];
+        }
+
+        return $cases;
+    }
 }
