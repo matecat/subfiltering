@@ -11,6 +11,7 @@ namespace Matecat\SubFiltering\Filters;
 
 use Matecat\SubFiltering\Commons\AbstractHandler;
 use Matecat\SubFiltering\Enum\CTypeEnum;
+use Matecat\SubFiltering\Utils\TagRegex;
 
 class StandardXEquivTextToMateCatCustomPH extends AbstractHandler
 {
@@ -21,14 +22,22 @@ class StandardXEquivTextToMateCatCustomPH extends AbstractHandler
      */
     public function transform(string $segment): string
     {
-        preg_match_all('|<x[^>]*?equiv-text="([^"]*?)"[^>]*?/>|', $segment, $xTags, PREG_SET_ORDER);
-        foreach ($xTags as $group) {
+        preg_match_all('#<x\s' . TagRegex::ATTRIBUTES . '>#', $segment, $xTags);
+
+        foreach ($xTags[0] as $xTag) {
+            $equivText = str_ends_with($xTag, '/>') ? TagRegex::getQuotedAttribute($xTag, 'equiv-text') : null;
+
+            // a self-closed <x> with a double quoted equiv-text
+            if ($equivText === null || !str_starts_with($equivText, '"')) {
+                continue;
+            }
+
             $segment = preg_replace(
-                '/' . preg_quote($group[0], '/') . '/',
+                '/' . preg_quote($xTag, '/') . '/',
                 '<ph id="' . $this->getPipeline()->getNextId(
                 ) . '" ctype="' . CTypeEnum::ORIGINAL_X->value . '" x-orig="' . base64_encode(
-                    $group[0]
-                ) . '" equiv-text="base64:' . base64_encode($group[1]) . '"/>',
+                    $xTag
+                ) . '" equiv-text="base64:' . base64_encode(substr($equivText, 1, -1)) . '"/>',
                 $segment,
                 1
             ) ?? $segment;

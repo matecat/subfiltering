@@ -2422,4 +2422,133 @@ class MateCatFilterTest extends TestCase
             'a no-dataRef closing pc ctype' => [CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value, '</pc>'],
         ];
     }
+
+    /**
+     * A ">" inside a quoted attribute value is valid XML: it does not end the tag in any filter of the chain, so the tag
+     * is converted as a whole and comes back as it was (#63)
+     *
+     * @param array<string,string> $dataRefMap
+     *
+     * @throws Exception
+     */
+    #[DataProvider('quotedGreaterThanProvider')]
+    public function testAGreaterThanInAQuotedValueDoesNotEndTheTag(array $dataRefMap, string $segment, ?string $layer2CType): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', $dataRefMap);
+        $segmentL1 = $filter->fromLayer0ToLayer1($segment);
+        $segmentL2 = $filter->fromLayer0ToLayer2($segment);
+
+        $this->assertStringNotContainsString('&gt;', $segmentL1);
+        $this->assertEquals($segment, $filter->fromLayer1ToLayer0($segmentL1));
+        $this->assertEquals($segment, $filter->fromLayer2ToLayer0($segmentL2));
+
+        if ($layer2CType !== null) {
+            $this->assertStringContainsString('ctype="' . $layer2CType . '"', $segmentL2);
+        }
+    }
+
+    /**
+     * @return array<string,array{array<string,string>,string,?string}>
+     */
+    public static function quotedGreaterThanProvider(): array
+    {
+        $cases = [];
+
+        foreach (['with a dataRef map' => ['d1' => 'x'], 'without a dataRef map' => []] as $mapName => $map) {
+            $cases["a pc pair, $mapName"] = [$map, '<pc id="p1" dispStart="[b>" dispEnd="[/b]">x</pc>', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value];
+            $cases["a pc equivStart, $mapName"] = [$map, '<pc id="1" equivStart="a>b">text</pc>', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value];
+            $cases["a ph without dataRef, $mapName"] = [$map, 'a <ph id="x1" disp="x>y"/> b', CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value];
+            $cases["a ph with an equiv-text after the value, $mapName"] = [$map, 'a <ph id="1" foo="a>b" equiv-text="c"/> b', CTypeEnum::ORIGINAL_SELF_CLOSE_PH_WITH_EQUIV_TEXT->value];
+            $cases["a ph with content, $mapName"] = [$map, 'a <ph id="1" foo="a>b">c</ph> b', CTypeEnum::ORIGINAL_PH_CONTENT->value];
+            $cases["an x with an equiv-text after the value, $mapName"] = [$map, 'a <x id="1" foo="a>b" equiv-text="c"/> b', CTypeEnum::ORIGINAL_X->value];
+            $cases["a g, $mapName"] = [$map, 'a <g id="1" ctype="x>y">t</g> b', null];
+            $cases["an mrk, $mapName"] = [$map, 'a <mrk mid="1" comment="a>b">t</mrk> b', null];
+            $cases["single quotes, $mapName"] = [$map, "a <ph id='x1' disp='x>y'/> b", CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value];
+        }
+
+        $cases['a ph with a dataRef'] = [['d1' => 'x'], 'a <ph id="x1" dataRef="d1" disp="x>y"/> b', CTypeEnum::PH_DATA_REF->value];
+
+        return $cases;
+    }
+
+    /**
+     * The equiv-text of a <ph> or an <x> is found after a long attribute area too (a lazy scan of the area exhausted
+     * the PCRE JIT stack, and the tag was silently left unconverted), and only as an attribute of its own (#63)
+     *
+     * @throws Exception
+     */
+    #[DataProvider('equivTextLookupProvider')]
+    public function testTheEquivTextIsFoundOnlyAsAnAttribute(string $segment, string $equivTextCType, bool $converted): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', []);
+        $segmentL2 = $filter->fromLayer0ToLayer2($segment);
+
+        $this->assertEquals($segment, $filter->fromLayer2ToLayer0($segmentL2));
+
+        if ($converted) {
+            $this->assertStringContainsString('ctype="' . $equivTextCType . '"', $segmentL2);
+        } else {
+            $this->assertStringNotContainsString('ctype="' . $equivTextCType . '"', $segmentL2);
+        }
+    }
+
+    /**
+     * @return array<string,array{string,string,bool}>
+     */
+    public static function equivTextLookupProvider(): array
+    {
+        $longArea = str_repeat(' a="b"', 4000); // 24k characters: a lazy scan of the area exhausts the JIT stack
+        $ph = CTypeEnum::ORIGINAL_SELF_CLOSE_PH_WITH_EQUIV_TEXT->value;
+        $x = CTypeEnum::ORIGINAL_X->value;
+
+        return [
+            'a ph with a long attribute area' => ['x <ph id="1"' . $longArea . ' equiv-text="c"/> y', $ph, true],
+            'an x with a long attribute area' => ['x <x id="1"' . $longArea . ' equiv-text="c"/> y', $x, true],
+            'an equiv-text inside another value of a ph' => ['x <ph id="1" title="equiv-text=\'z\'"/> y', $ph, false],
+            'an equiv-text inside another value of an x' => ['x <x id="1" title=\'equiv-text="z"\'/> y', $x, false],
+            'a data-equiv-text on a ph' => ['x <ph id="1" data-equiv-text="z"/> y', $ph, false],
+        ];
+    }
+
+    /**
+     * A newline inside a tag (after its name, between attributes, in a value) is valid XML: the tag is placeheld and
+     * encoded as a whole, so it comes back as it was (it came back as invalid UTF-8)
+     *
+     * @param array<string,string> $dataRefMap
+     *
+     * @throws Exception
+     */
+    #[DataProvider('newlineInATagProvider')]
+    public function testANewlineInsideATagSurvivesTheRoundTrip(array $dataRefMap, string $segment): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', $dataRefMap);
+
+        $this->assertEquals($segment, $filter->fromLayer1ToLayer0($filter->fromLayer0ToLayer1($segment)));
+
+        // with a map, DataRefReplacer::restore() parses the segment with XmlParser, which strips the newline first
+        // (<bx\nid becomes <bxid) and throws, on master too
+        if ($dataRefMap === []) {
+            $this->assertEquals($segment, $filter->fromLayer2ToLayer0($filter->fromLayer0ToLayer2($segment)));
+        }
+    }
+
+    /**
+     * @return array<string,array{array<string,string>,string}>
+     */
+    public static function newlineInATagProvider(): array
+    {
+        $cases = [];
+
+        foreach (['with a dataRef map' => ['d1' => 'x'], 'without a dataRef map' => []] as $mapName => $map) {
+            $cases["after a bx name, $mapName"] = [$map, "a <bx\nid=\"1\"/> b"];
+            $cases["after a g name, $mapName"] = [$map, "a <g\nid=\"1\">t</g> b"];
+            $cases["between ph attributes, $mapName"] = [$map, "a <ph id=\"1\"\nfoo=\"b\"/> b"];
+            $cases["in a ph value, $mapName"] = [$map, "a <ph id=\"1\" disp=\"x\ny\"/> b"];
+        }
+
+        return $cases;
+    }
 }

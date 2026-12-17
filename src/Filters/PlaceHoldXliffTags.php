@@ -11,10 +11,10 @@ namespace Matecat\SubFiltering\Filters;
 
 use Matecat\SubFiltering\Commons\AbstractHandler;
 use Matecat\SubFiltering\Enum\ConstantEnum;
+use Matecat\SubFiltering\Utils\TagRegex;
 
 class PlaceHoldXliffTags extends AbstractHandler
 {
-
     /**
      * @param string $segment
      * @return string
@@ -28,8 +28,9 @@ class PlaceHoldXliffTags extends AbstractHandler
 
         $segment = $this->applyPlaceholders($segment);
 
+        // "s": a newline is valid inside a tag (between attributes or in a value), and it must be encoded with the rest
         return preg_replace_callback(
-            '/' . ConstantEnum::LTPLACEHOLDER->value . '(.*?)' . ConstantEnum::GTPLACEHOLDER->value . '/',
+            '/' . ConstantEnum::LTPLACEHOLDER->value . '(.*?)' . ConstantEnum::GTPLACEHOLDER->value . '/s',
             function ($matches) {
                 return ConstantEnum::LTPLACEHOLDER->value . base64_encode(
                         $matches[1]
@@ -46,27 +47,27 @@ class PlaceHoldXliffTags extends AbstractHandler
     private function applyPlaceholders(string $segment): string
     {
         $patterns = [
-            '|<(g\s*.*?)>|si',
-            '|<(/g)>|si',
-            '|<(x .*?/?)>|si',
-            '#<(bx */?|bx .*?/?)>#si',
-            '#<(ex */?|ex .*?/?)>#si',
-            '|<(bpt\s*.*?)>|si',
-            '|<(/bpt)>|si',
-            '|<(ept\s*.*?)>|si',
-            '|<(/ept)>|si',
-            '|<(ph .*?)>|si',
-            '|<(/ph)>|si',
-            '|<(ec .*?)>|si',
-            '|<(/ec)>|si',
-            '|<(sc .*?)>|si',
-            '|<(/sc)>|si',
-            '|<(pc .*?)>|si',
-            '|<(/pc)>|si',
-            '|<(it .*?)>|si',
-            '|<(/it)>|si',
-            '|<(mrk\s*.*?)>|si',
-            '|<(/mrk)>|si',
+            '#<(g\s*' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/g)>#si',
+            '#<(x ' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(bx(?:\s' . TagRegex::ATTRIBUTES . ')?/?)>#si',
+            '#<(ex(?:\s' . TagRegex::ATTRIBUTES . ')?/?)>#si',
+            '#<(bpt\s*' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/bpt)>#si',
+            '#<(ept\s*' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/ept)>#si',
+            '#<(ph ' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/ph)>#si',
+            '#<(ec ' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/ec)>#si',
+            '#<(sc ' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/sc)>#si',
+            '#<(pc ' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/pc)>#si',
+            '#<(it ' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/it)>#si',
+            '#<(mrk\s*' . TagRegex::ATTRIBUTES . ')>#si',
+            '#<(/mrk)>#si',
         ];
         foreach ($patterns as $pattern) {
             $segment = preg_replace(
