@@ -6,6 +6,7 @@ use Exception;
 use Matecat\SubFiltering\Commons\AbstractHandler;
 use Matecat\SubFiltering\Enum\CTypeEnum;
 use Matecat\SubFiltering\Utils\DataRefReplacer;
+use Matecat\SubFiltering\Utils\TagRegex;
 use Matecat\XmlParser\XmlParser;
 use OutOfBoundsException;
 
@@ -58,7 +59,7 @@ class DataRefReplace extends AbstractHandler
      */
     private function replacePhTagsWithoutDataRefCorrespondenceToMatecatPhTags(string $segment): string
     {
-        preg_match_all('/<(ph .*?)>/iu', $segment, $phTags);
+        preg_match_all('#<(ph ' . TagRegex::ATTRIBUTES . ')>#iu', $segment, $phTags);
 
         if (count($phTags[0]) === 0) {
             return $segment;
@@ -137,7 +138,7 @@ class DataRefReplace extends AbstractHandler
      */
     private function replacePcTagsWithoutDataRefCorrespondenceToMatecatPhTags(string $segment): string
     {
-        preg_match_all('/<(pc .*?)>/iu', $segment, $openingPcTags);
+        preg_match_all('#<(pc ' . TagRegex::ATTRIBUTES . ')>#iu', $segment, $openingPcTags);
         preg_match_all('|<(/pc)>|iu', $segment, $closingPcTags);
 
         if (count($openingPcTags[0]) === 0) {
@@ -192,7 +193,7 @@ class DataRefReplace extends AbstractHandler
      */
     private function getClosingPcDisplayValues(string $segment): array
     {
-        preg_match_all('#<pc .*?>|</pc>#iu', $segment, $pcTags);
+        preg_match_all('#<pc ' . TagRegex::ATTRIBUTES . '>|</pc>#iu', $segment, $pcTags);
 
         $openingStack = [];
         $displayValues = [];

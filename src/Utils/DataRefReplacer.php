@@ -32,7 +32,7 @@ class DataRefReplacer
      * Every loop is possessive: PCRE keeps no backtrack point per character, so a tag with a very long attribute area
      * does not exhaust the JIT stack. The three branches start with different characters, so the matches stay the same.
      */
-    private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']++|"[^"]*+"|\'[^\']*+\')*+)?';
+    private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']++|' . TagRegex::QUOTED_VALUE . ')*+)?';
 
     /**
      * A comment, a CDATA section or a processing instruction: matched first and left as it is, since a tag written in it is text.
