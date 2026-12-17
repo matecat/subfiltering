@@ -12,6 +12,8 @@ namespace Matecat\SubFiltering\Utils;
 use DOMDocument;
 use DOMException;
 use Matecat\SubFiltering\Enum\CTypeEnum;
+use Matecat\SubFiltering\Filters\RemoveDangerousChars;
+use Matecat\XmlParser\AbstractParser;
 use Matecat\XmlParser\Exception\InvalidXmlException;
 use Matecat\XmlParser\Exception\XmlParsingException;
 use Matecat\XmlParser\XmlParser;
@@ -54,6 +56,12 @@ class DataRefReplacer
      * A closing </pc> tag.
      */
     private const string PC_CLOSING_TAG_REGEX = '</pc\\s*>';
+
+    /**
+     * Everything the regexes of replace() read as markup: comments, CDATA sections, processing instructions and the tags
+     * they convert or pair (see readsLikeXmlParser()).
+     */
+    private const string MARKUP_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<(?:ph|sc|ec|pc)' . self::ATTRIBUTES_REGEX . '/?>|' . self::PC_CLOSING_TAG_REGEX . '#su';
 
     /**
      * @var Map
@@ -99,15 +107,23 @@ class DataRefReplacer
             return $string;
         }
 
-        // a malformed segment (ex. an opening tag and no closing) is returned as it is. XmlParser hides the control
-        // characters from libxml: each tag to convert is checked on its own (see isOriginalTag())
+        // the control characters the file import and export remove: XmlParser strips them before parsing, so the
+        // regexes below must read the same string (a control character in "</pc\x01>" or "<!\x01--" would hide that markup)
+        $string = RemoveDangerousChars::strip($string);
+
+        // a malformed segment (ex. an opening tag and no closing) is returned as it is (without the control characters).
+        // Each tag to convert is checked on its own with libxml (see isOriginalTag())
         try {
             XmlParser::parse($string, true);
+
+            if (!self::readsLikeXmlParser($string)) {
+                return $string;
+            }
 
             // self-closed <ph>|<sc>|<ec>|<pc> tags first, then the <pc> ... </pc> pairs
             return $this->replacePcTagPairs($this->replaceSelfClosedTags($string));
         } catch (Throwable) {
-            // if something fails here, do not throw an exception and return the original string, never a half-converted one
+            // if something fails here, do not throw an exception: return the whole string, never a half-converted one
             return $string;
         }
     }
@@ -362,8 +378,8 @@ class DataRefReplacer
                 }
 
                 if (str_starts_with($rawTag, '</')) {
-                    // "\s" takes a VT or a FF before ">", which XmlParser strips from the segment and libxml refuses:
-                    // the segment is not well-formed, so it is returned as it is
+                    // "\s" also takes a Unicode space (ex. U+1680), which libxml reads as a name character: that closing
+                    // tag is not the one XmlParser read, so the segment is returned as it is
                     if (!self::isOriginalTag(CTypeEnum::PC_CLOSE_DATA_REF->value, $rawTag)) {
                         throw new RuntimeException('Not a well-formed closing tag');
                     }
@@ -553,6 +569,68 @@ class DataRefReplacer
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
+    }
+
+    /**
+     * Whether the regexes of replace() read the same markup as XmlParser, which checked the segment.
+     *
+     * XmlParser removes some characters before parsing (see xmlParserView()). One of them in the syntax of a
+     * tag, a comment, a CDATA section or a processing instruction ("</p\tc>", "<!\t--", "-\t->", "</pc&#x1;>") makes
+     * XmlParser read markup that the regexes do not see, or the other way round: the pc pairs and the tags in a comment
+     * would then differ. So the markup the regexes find in the segment, with those characters removed, must be the
+     * markup they find in the segment XmlParser read. In an attribute value such a character changes nothing here:
+     * the tag that holds it is refused on its own by isOriginalTag(), while the other tags are still converted.
+     *
+     * @param string $segment
+     *
+     * @return bool
+     */
+    private static function readsLikeXmlParser(string $segment): bool
+    {
+        $xmlParserView = self::xmlParserView($segment);
+
+        if ($xmlParserView === $segment) {
+            return true;
+        }
+
+        if (preg_match_all(self::MARKUP_TOKEN_REGEX, $segment, $raw) === false
+            || preg_match_all(self::MARKUP_TOKEN_REGEX, $xmlParserView, $read) === false) {
+            throw self::pcreFailure('readsLikeXmlParser');
+        }
+
+        return array_map(self::xmlParserView(...), $raw[0]) === $read[0];
+    }
+
+    /**
+     * The string libxml reads when XmlParser parses the given one: AbstractParser::removeNotPrintableChars() removes the
+     * raw control characters (TAB, LF and CR included) first, then the hexadecimal references to a control character
+     * it finds in what is left (upper case, at most one leading zero: "&#x1;", "&#x01;", "&#x1F;").
+     * Same steps in the same order, since a reference can be made by the first step ("&#x\t1;").
+     *
+     * @param string $string
+     *
+     * @return string
+     */
+    private static function xmlParserView(string $string): string
+    {
+        $string = preg_replace(AbstractParser::REGEXP_ASCII, '', $string) ?? throw self::pcreFailure('xmlParserView');
+
+        if (preg_match_all(AbstractParser::REGEXP_ENTITIES, $string, $matches) === false) {
+            throw self::pcreFailure('xmlParserView');
+        }
+
+        foreach ($matches[1] as $value) {
+            $byte = sprintf('%02X', hexdec($value));
+
+            if (!preg_match('/^(?:[01][0-9A-F]|7F)$/', $byte)) {
+                continue;
+            }
+
+            $regex = $byte[0] === '0' ? '/&#x0?' . $byte[1] . ';/u' : '/&#x' . $byte . ';/u';
+            $string = preg_replace($regex, '', $string) ?? throw self::pcreFailure('xmlParserView');
+        }
+
+        return $string;
     }
 
     /**
