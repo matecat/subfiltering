@@ -9,8 +9,8 @@
 
 namespace Matecat\SubFiltering\Utils;
 
+use DOMDocument;
 use DOMException;
-use Exception;
 use Matecat\SubFiltering\Enum\CTypeEnum;
 use Matecat\XmlParser\Exception\InvalidXmlException;
 use Matecat\XmlParser\Exception\XmlParsingException;
@@ -98,7 +98,8 @@ class DataRefReplacer
             return $string;
         }
 
-        // a malformed segment (ex. an opening tag and no closing) is returned as it is
+        // a malformed segment (ex. an opening tag and no closing) is returned as it is. XmlParser hides the control
+        // characters from libxml: each tag to convert is checked on its own (see isWellFormedTag())
         try {
             XmlParser::parse($string, true);
 
@@ -215,7 +216,7 @@ class DataRefReplacer
             self::SELF_CLOSED_TAG_REGEX,
             fn(array $match): string => isset($match[1]) ? $this->getNewSelfClosedTagString($match[0], $match[1]) ?? $match[0] : $match[0],
             $string
-        ));
+        ), 'replacing the self-closed tags');
     }
 
     /**
@@ -223,37 +224,41 @@ class DataRefReplacer
      * returning the input, or restore() hands back a string with Matecat layer 2 tags still in it.
      *
      * @param string|null $result
+     * @param string $step what was running, for the exception message
      *
      * @return string
      * @throws RuntimeException
      */
-    private static function failOnPcreError(?string $result): string
+    private static function failOnPcreError(?string $result, string $step): string
     {
         if ($result === null) {
-            throw self::pcreFailure();
+            throw self::pcreFailure($step);
         }
 
         return $result;
     }
 
-    private static function pcreFailure(): RuntimeException
+    /**
+     * @param string $step what was running, so a log line tells the failing call apart
+     */
+    private static function pcreFailure(string $step): RuntimeException
     {
-        return new RuntimeException('Tag matching failed: ' . preg_last_error_msg());
+        return new RuntimeException('Tag matching failed: ' . preg_last_error_msg() . ' (' . $step . ')');
     }
 
     /**
      * @param string $rawTag the self-closed tag as it is in the string
      * @param string $tagName
      *
-     * @return string|null null when the tag has no correspondence in the map
+     * @return string|null null when the tag has no correspondence in the map, or restore() could not write it back
      * @throws DOMException
      * @throws InvalidXmlException
      * @throws XmlParsingException
      */
     private function getNewSelfClosedTagString(string $rawTag, string $tagName): ?string
     {
-        // a tag without a dataRef cannot be replaced: do not parse it
-        if (!str_contains($rawTag, 'dataRef')) {
+        // a tag without a dataRef cannot be replaced, and a tag that restore() would refuse must not be
+        if (!str_contains($rawTag, 'dataRef') || !self::isWellFormedTag($rawTag)) {
             return null;
         }
 
@@ -312,6 +317,12 @@ class DataRefReplacer
                 }
 
                 if (str_starts_with($rawTag, '</')) {
+                    // "\s" takes a VT or a FF before ">", which XmlParser strips from the segment and libxml refuses:
+                    // the segment is not well-formed, so it is returned as it is
+                    if (!self::isWellFormedTag($rawTag)) {
+                        throw new RuntimeException('Not a well-formed closing tag');
+                    }
+
                     $opening = array_pop($openingStack);
 
                     if (!isset($opening['dataRefEnd'])) {
@@ -330,9 +341,14 @@ class DataRefReplacer
                 $attributes = self::getTagAttributes($rawTag);
                 $dataRefStart = $attributes['dataRefStart'] ?? $attributes['dataRefEnd'] ?? null;
 
+                // a tag that restore() would refuse is not converted, and neither is its closing tag
+                if ($dataRefStart !== null && !self::isWellFormedTag($rawTag)) {
+                    $dataRefStart = null;
+                }
+
                 $openingStack[] = [
                     'id' => $attributes['id'] ?? null,
-                    'dataRefEnd' => $attributes['dataRefEnd'] ?? $dataRefStart,
+                    'dataRefEnd' => $dataRefStart === null ? null : $attributes['dataRefEnd'] ?? $dataRefStart,
                     'displayValue' => $this->getDisplayValueIfEnabled($attributes, 'dispEnd', 'equivEnd'),
                 ];
 
@@ -349,7 +365,7 @@ class DataRefReplacer
                 );
             },
             $string
-        ));
+        ), 'replacing the pc pairs');
     }
 
     /**
@@ -398,13 +414,13 @@ class DataRefReplacer
                 $isOriginalTag = preg_match($originalTagRegex, $original);
 
                 if ($isOriginalTag === false) {
-                    throw self::pcreFailure();
+                    throw self::pcreFailure('checking an x-orig');
                 }
 
                 return $isOriginalTag === 1 && self::isWellFormedTag($original) ? $original : $match[0];
             },
             $string
-        ));
+        ), 'restoring the layer 2 tags');
     }
 
     /**
@@ -435,10 +451,14 @@ class DataRefReplacer
     }
 
     /**
-     * Whether the XML parser reads the tag (attribute names, quotes, entities, characters, duplicate attributes): the same
-     * rules the segment itself passed in replace(), so a tag written back by restore() keeps the target well-formed.
-     * A closing tag is parsed after an opening one (its regex alone takes any Unicode space before ">").
-     * XmlParser hides the C0 control characters from libxml (raw or as a hex reference), so they are refused here.
+     * Whether libxml reads the tag (attribute names, quotes, entities, characters, duplicate attributes). replace() runs
+     * this check on every tag it converts and restore() on every tag it writes back, so a tag that cannot be restored is
+     * never converted. A closing tag is parsed after an opening one, an opening tag before its closing one.
+     * The attributes are still read with XmlParser (getTagAttributes()), so the display values keep its decoding.
+     *
+     * Not XmlParser: it strips the C0 control characters (raw or as a reference, tab, LF and CR included) before libxml
+     * sees the string. Decided on the return value only: an undeclared XLIFF 2 module prefix (fs:fs="b") logs a
+     * namespace error, but the tag parses and must round-trip.
      *
      * @param string $tag
      *
@@ -446,22 +466,15 @@ class DataRefReplacer
      */
     private static function isWellFormedTag(string $tag): bool
     {
-        // C0 controls other than tab, LF and CR are not XML characters. "0*" must not be possessive: in &#x0; the
-        // leading zeros have to give one back to the group, or the NUL reference passes
-        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F]|&#x0*(?:[0-8BbCcEeFf]|1[0-9A-Fa-f]);/', $tag) === 1) {
-            return false;
-        }
+        $previous = libxml_use_internal_errors(true);
 
         try {
-            if (str_starts_with($tag, '</')) {
-                XmlParser::parse('<pc>' . $tag, true);
-            } else {
-                self::getTagAttributes($tag);
-            }
+            $xml = str_starts_with($tag, '</') ? '<pc>' . $tag : self::closeTag($tag);
 
-            return true;
-        } catch (Exception) {
-            return false;
+            return (new DOMDocument())->loadXML('<_r>' . $xml . '</_r>', LIBXML_NONET) !== false;
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
         }
     }
 
@@ -478,9 +491,15 @@ class DataRefReplacer
      */
     public static function getTagAttributes(string $tag): array
     {
-        $xml = str_ends_with($tag, '/>') ? $tag : $tag . '</' . (preg_match('/^<([^\s>\/]+)/', $tag, $tagName) ? $tagName[1] : '') . '>';
+        return XmlParser::parse(self::closeTag($tag), true)[0]->attributes ?? [];
+    }
 
-        return XmlParser::parse($xml, true)[0]->attributes ?? [];
+    /**
+     * A self-closed tag as it is, an opening tag followed by its closing tag, so either one parses alone
+     */
+    private static function closeTag(string $tag): string
+    {
+        return str_ends_with($tag, '/>') ? $tag : $tag . '</' . (preg_match('/^<([^\s>\/]+)/', $tag, $tagName) ? $tagName[1] : '') . '>';
     }
 
     /**

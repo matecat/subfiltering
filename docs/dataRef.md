@@ -234,8 +234,11 @@ $restored = $dataReplacer->restore($string);
 ### What `restore()` writes back, and when it throws
 
 - A Matecat layer 2 `<ph>` is replaced with the tag kept in its `x-orig` only when that tag is the one its `ctype` is made from,
-  and only when the XML parser reads that tag (the same check the segment passes in `replace()`). Anything else (other markup,
-  text, two tags, an undeclared entity, a duplicate attribute, a control character, invalid base64 or UTF-8) leaves the layer 2 `<ph>` as it is.
+  and only when libxml reads that tag. `replace()` runs the same libxml check on every tag before converting it, so a tag
+  that `restore()` would refuse is never converted: it stays as it is, like a tag with no dataRef in the map (a closing
+  tag that fails it makes the segment not well-formed, so the whole segment is returned as it is). Anything else (other markup,
+  text, two tags, an undeclared entity, a duplicate attribute, a control character, a name that is not an XML name, invalid
+  base64 or UTF-8) leaves the layer 2 `<ph>` as it is.
 
   | `ctype` | `x-orig` must hold |
   |---|---|

@@ -947,6 +947,25 @@ class DataReplacerTest extends TestCase
             'a script P starting an attribute name' => ['a <ph id="1" dataRef="d1" ℘a="x"/> b', 1],
             'a non-ASCII namespace prefix' => ['a <ph id="1" dataRef="d1" xmlns:é="urn:test" é:label="x"/> b', 1],
             'spaces around "="' => ['a <ph id="1" dataRef = "d1"/> <pc id="2" dataRefStart' . "\t" . '=\'d2\' dataRefEnd="d3">b</pc> c', 3],
+            'a zero width non-joiner in an attribute name' => ["a <ph id=\"1\" dataRef=\"d1\" a\u{200C}b=\"x\"/> b", 1],
+            'an undeclared module prefix on a ph' => ['a <ph id="1" dataRef="d1" fs:fs="b"/> b', 1],
+            'an undeclared module prefix on a pc pair' => ['a <pc id="1" dataRefStart="d2" dataRefEnd="d3" fs:fs="b">t</pc> b', 2],
+            // a control character is not an XML character: restore() would refuse the tag, so it is not converted
+            'a hex reference to a control character' => ['a <ph id="1" dataRef="d1" disp="x&#x1;y"/> b', 0],
+            'a raw control character' => ["a <ph id=\"1\" dataRef=\"d1\" disp=\"x\x01y\"/> b", 0],
+            'a raw control character on a pc pair' => ["a <pc id=\"1\" dataRefStart=\"d2\" dataRefEnd=\"d3\" dispStart=\"x\x01\">t</pc> b", 0],
+            'a control character next to a convertible ph' => ['a <ph id="1" dataRef="d1"/> <ph id="2" dataRef="d1" disp="x&#x1;"/> b', 1],
+            'a control character in a pc next to a convertible ph' => [
+                'a <ph id="1" dataRef="d1"/> <pc id="2" dataRefStart="d2" dataRefEnd="d3" dispStart="&#x2;">t</pc> b',
+                1
+            ],
+            'a control character in a pc nested in a convertible pc' => [
+                "<pc id=\"1\" dataRefStart=\"d2\">a <pc id=\"2\" dataRefStart=\"d2\" equivStart=\"\x1F\">b</pc> c</pc>",
+                2
+            ],
+            'a VT before the bracket of a closing pc' => ["a <ph id=\"1\" dataRef=\"d1\"/> <pc id=\"2\" dataRefStart=\"d2\">t</pc\x0B> b", 0],
+            'a FF before the bracket of a closing pc' => ["a <pc id=\"2\" dataRefStart=\"d2\">t</pc\x0C> b", 0],
+            'a control character in a no-dataRef pc next to a convertible ph' => ["a <ph id=\"1\" dataRef=\"d1\"/> <pc id=\"2\" dispStart=\"x\x01\">t</pc> b", 1],
         ];
     }
 
@@ -1002,14 +1021,15 @@ class DataReplacerTest extends TestCase
     }
 
     /**
-     * replace() never throws: a value of the wrong type in the map leaves the segment as it is
+     * replace() never throws: a value of the wrong type in the map leaves the segment as it is, even when the tags
+     * before it are already converted (never half converted)
      */
     #[Test]
     public function replace_returns_the_segment_when_the_map_holds_a_value_of_the_wrong_type(): void
     {
-        $string = 'a <ph id="1" dataRef="d1"/>';
+        $string = 'a <ph id="1" dataRef="d1"/> <ph id="2" dataRef="d2"/>';
 
-        $this->assertSame($string, (new DataRefReplacer(['d1' => ['x']]))->replace($string)); // @phpstan-ignore argument.type
+        $this->assertSame($string, (new DataRefReplacer(['d1' => 'x', 'd2' => ['x']]))->replace($string)); // @phpstan-ignore argument.type
     }
 
     /**
@@ -1100,6 +1120,10 @@ class DataReplacerTest extends TestCase
             'a hex reference to a control character' => [$ph, base64_encode('<ph a="&#x1;"/>')],
             'a padded hex reference to a control character' => [$ph, base64_encode('<ph a="&#x001F;"/>')],
             'a NUL hex reference' => [$ph, base64_encode('<ph a="a&#x0;b"/>')],
+            'a NUL hex reference after a long padded reference' => [$ph, base64_encode('<ph a="&#x' . str_repeat('0', 10000) . '9;&#x0;"/>')],
+            'a tab in a name' => [$ph, base64_encode("<ph a\tb=\"x\"/>")],
+            'a newline in a name' => [$ph, base64_encode("<ph a\nb=\"x\"/>")],
+            'a DEL in a name' => [$ph, base64_encode("<ph a\x7Fb=\"x\"/>")],
             'a padded NUL hex reference' => [$ph, base64_encode('<ph a="a&#x00;b"/>')],
             'a closing pc with a no-break space' => [CTypeEnum::PC_CLOSE_DATA_REF->value, base64_encode("</pc\u{00A0}>")],
             'a closing pc with an ideographic space' => [CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value, base64_encode("</pc\u{3000}>")],
@@ -1152,6 +1176,9 @@ class DataReplacerTest extends TestCase
             'no-dataRef opening pc' => ['<pc id="1" dispStart="[b]">', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value],
             'no-dataRef self-closed pc' => ['<pc id="1" dispStart="[b]"/>', CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value],
             'no-dataRef closing pc' => ['</pc>', CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value],
+            'a newline between attributes' => ["<ph id=\"1\"\ndataRef=\"d1\"/>", CTypeEnum::PH_DATA_REF->value],
+            'a tab between attributes' => ["<ph id=\"1\"\tdataRef=\"d1\"/>", CTypeEnum::PH_DATA_REF->value],
+            'a carriage return between attributes' => ["<ph id=\"1\"\rdataRef=\"d1\"/>", CTypeEnum::PH_DATA_REF->value],
         ];
     }
 
