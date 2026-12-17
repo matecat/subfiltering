@@ -21,6 +21,18 @@ class RemoveDangerousChars extends AbstractHandler
      */
     public function transform(string $segment): string
     {
+        return self::strip($segment);
+    }
+
+    /**
+     * Removes the control characters that XML 1.0 does not allow, raw or as a character reference.
+     * Also called by DataRefReplacer::replace(), which MateCat runs outside the filter chains.
+     *
+     * @param string $segment
+     * @return string
+     */
+    public static function strip(string $segment): string
+    {
         //clean invalid XML entities (characters with ascii < 32 and different from 0A, 0D and 09)
         $regexpHexEntity = '/&#x(0[0-8BCEF]|1[0-9A-F]|7F);/u';
 

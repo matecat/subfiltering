@@ -255,7 +255,17 @@ $restored = $dataReplacer->restore($string);
 
 - `restore()` throws `RuntimeException` when PCRE fails on the segment (ex. `Backtrack limit exhausted`), instead of returning
   a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML.
-- `replace()` never throws: on any failure it returns the segment unchanged.
+- `replace()` first removes the control characters that the file import and export remove (`RemoveDangerousChars::strip()`:
+  raw C0 characters other than tab, LF and CR, DEL, and their two-digit references, `&#127;` included). `XmlParser` strips them
+  before parsing, so the tag regexes must read the same string: a control character in `</pc\x01>` or `<!\x01--` would
+  otherwise hide that markup from them. So `restore(replace($s)) === RemoveDangerousChars::strip($s)`: a control character
+  disappears at the first save from the editor instead of at export, and the exported file is the same.
+- `XmlParser` also removes TAB, LF, CR and the hexadecimal references to a control character, which the segment keeps.
+  So the tags, comments, CDATA sections and processing instructions the regexes find in the segment, with those characters
+  removed, must be the ones they find in the segment `XmlParser` read. When one of those characters is in their syntax
+  (`</p\tc>`, `<!\t--`, `-\t->`, `</pc&#x1;>`), the two differ and the segment is returned as it is. In an attribute value
+  such a character only makes its own tag fail the check above.
+- `replace()` never throws: on any failure it returns the segment as it is, without those control characters.
 
 ### `disp` and `equiv` attributes
 

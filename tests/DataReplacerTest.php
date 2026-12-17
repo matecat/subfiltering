@@ -3,8 +3,10 @@
 namespace Matecat\SubFiltering\Tests;
 
 use Matecat\SubFiltering\Enum\CTypeEnum;
+use Matecat\SubFiltering\Filters\RemoveDangerousChars;
 use Matecat\SubFiltering\Utils\DataRefReplacer;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -914,7 +916,8 @@ class DataReplacerTest extends TestCase
             $replaced = $dataReplacer->replace($string);
 
             $this->assertSame($expectedTags, substr_count($replaced, 'x-orig="'));
-            $this->assertSame($string, $dataReplacer->restore($replaced));
+            // replace() removes the control characters the file import and export remove
+            $this->assertSame(RemoveDangerousChars::strip($string), $dataReplacer->restore($replaced));
         });
     }
 
@@ -952,8 +955,11 @@ class DataReplacerTest extends TestCase
             'an undeclared module prefix on a pc pair' => ['a <pc id="1" dataRefStart="d2" dataRefEnd="d3" fs:fs="b">t</pc> b', 2],
             // a control character is not an XML character: restore() would refuse the tag, so it is not converted
             'a hex reference to a control character' => ['a <ph id="1" dataRef="d1" disp="x&#x1;y"/> b', 0],
-            'a raw control character' => ["a <ph id=\"1\" dataRef=\"d1\" disp=\"x\x01y\"/> b", 0],
-            'a raw control character on a pc pair' => ["a <pc id=\"1\" dataRefStart=\"d2\" dataRefEnd=\"d3\" dispStart=\"x\x01\">t</pc> b", 0],
+            // a raw one (or a two-digit reference) is removed first, like the file import and export do: the tag is converted
+            'a raw control character' => ["a <ph id=\"1\" dataRef=\"d1\" disp=\"x\x01y\"/> b", 1],
+            'a two-digit hex reference to a control character' => ['a <ph id="1" dataRef="d1" disp="x&#x01;y"/> b', 1],
+            'a raw control character in the text' => ["a\x01 <ph id=\"1\" dataRef=\"d1\"/> b", 1],
+            'a raw control character on a pc pair' => ["a <pc id=\"1\" dataRefStart=\"d2\" dataRefEnd=\"d3\" dispStart=\"x\x01\">t</pc> b", 2],
             'a control character next to a convertible ph' => ['a <ph id="1" dataRef="d1"/> <ph id="2" dataRef="d1" disp="x&#x1;"/> b', 1],
             'a control character in a pc next to a convertible ph' => [
                 'a <ph id="1" dataRef="d1"/> <pc id="2" dataRefStart="d2" dataRefEnd="d3" dispStart="&#x2;">t</pc> b',
@@ -961,12 +967,73 @@ class DataReplacerTest extends TestCase
             ],
             'a control character in a pc nested in a convertible pc' => [
                 "<pc id=\"1\" dataRefStart=\"d2\">a <pc id=\"2\" dataRefStart=\"d2\" equivStart=\"\x1F\">b</pc> c</pc>",
+                4
+            ],
+            'a VT before the bracket of a closing pc' => ["a <ph id=\"1\" dataRef=\"d1\"/> <pc id=\"2\" dataRefStart=\"d2\">t</pc\x0B> b", 3],
+            'a FF before the bracket of a closing pc' => ["a <pc id=\"2\" dataRefStart=\"d2\">t</pc\x0C> b", 2],
+            'a control character in a no-dataRef pc next to a convertible ph' => ["a <ph id=\"1\" dataRef=\"d1\"/> <pc id=\"2\" dispStart=\"x\x01\">t</pc> b", 1],
+            // a control character in the syntax of a closing pc, a comment, a CDATA section or a processing instruction:
+            // the regexes must read the string XmlParser checked, or they miss that markup
+            'a control character in a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</pc\x01>", 2],
+            'a control character in the name of a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</p\x01c>", 2],
+            'a DEL in a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</pc\x7F>", 2],
+            'a control character in a comment opener' => ["a <!\x01-- <ph id=\"1\" dataRef=\"d1\"/> --> b", 0],
+            'a control character in a CDATA opener' => ["a <!\x01[CDATA[ <ph id=\"1\" dataRef=\"d1\"/> ]]> b", 0],
+            'a control character in a processing instruction opener' => ["a <\x01?pi <ph id=\"1\" dataRef=\"d1\"/> ?> b", 0],
+            'a pc in a comment with a control character in its opener' => [
+                "<pc id=\"1\" dataRefStart=\"d2\">x<!-\x01- <pc id=\"fake\"> --></pc>",
                 2
             ],
-            'a VT before the bracket of a closing pc' => ["a <ph id=\"1\" dataRef=\"d1\"/> <pc id=\"2\" dataRefStart=\"d2\">t</pc\x0B> b", 0],
-            'a FF before the bracket of a closing pc' => ["a <pc id=\"2\" dataRefStart=\"d2\">t</pc\x0C> b", 0],
-            'a control character in a no-dataRef pc next to a convertible ph' => ["a <ph id=\"1\" dataRef=\"d1\"/> <pc id=\"2\" dispStart=\"x\x01\">t</pc> b", 1],
+            // XmlParser also removes TAB, LF, CR and every reference to a control character, which strip() keeps:
+            // in the syntax of a closing pc or a comment the segment is not well-formed, so it is left as it is
+            'a TAB in the name of a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</p\tc>", 0],
+            'a LF in the name of a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</p\nc>", 0],
+            'a reference to a control character in a closing pc' => ['<pc id="1" dataRefStart="d2">t</pc&#x1;>', 0],
+            'a reference to a LF in a closing pc' => ['<pc id="1" dataRefStart="d2">t</pc&#x0A;>', 0],
+            'a TAB in a comment opener' => ["a <!\t-- <ph id=\"1\" dataRef=\"d1\"/> --> b", 0],
+            'a reference to a control character in a comment opener' => ['a <!&#x1;-- <ph id="1" dataRef="d1"/> --> b', 0],
+            'a TAB in a comment closer' => [
+                "<pc id=\"1\" dataRefStart=\"d2\">x<!-- -\t-> </pc> <pc id=\"2\" dataRefStart=\"d2\"> -->y</pc>",
+                0
+            ],
+            'a reference to a control character in a comment closer' => ['a <!-- -&#x1;-> <ph id="1" dataRef="d1"/> --> b', 0],
+            'a TAB in a CDATA closer' => ["a <![CDATA[ ]\t]> <ph id=\"1\" dataRef=\"d1\"/> <![CDATA[ ]]> b", 0],
+            'a TAB in a processing instruction closer' => ["a <?pi ?\t> <ph id=\"1\" dataRef=\"d1\"/> ?> b", 0],
+            'a TAB in the name of an opening pc' => ["a <p\tc id=\"9\"> <pc id=\"1\" dataRefStart=\"d2\">t</pc> </pc> b", 0],
+            'a LF between the attributes of a pc' => ["a <pc id=\"1\"\n  dataRefStart=\"d2\">t</pc> b", 2],
+            'a TAB in a comment' => ["a <!-- x\ty --> <ph id=\"1\" dataRef=\"d1\"/> b", 1],
+            'a reference split by a TAB in a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</pc&#x\t1;>", 0],
+            'a reference made by removing a nested one in a closing pc' => ['<pc id="1" dataRefStart="d2">t</pc&#x&#x1;2;> &#x2;', 0],
+            'a Unicode space in the name of a pc pair' => ["<pc\u{1680} id=\"1\" dataRefStart=\"d2\">t</pc\u{1680}> <ph id=\"2\" dataRef=\"d1\"/>", 0],
+            'a TAB before the bracket of a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</pc\t>", 2],
+            'references to a TAB, a LF and a CR in the text' => ['a&#9;b&#x0A;c&#xD; <ph id="1" dataRef="d1"/>', 1],
+            'a reference to a control character in a comment' => ['a <!-- &#x1; --> <ph id="1" dataRef="d1"/>', 1],
         ];
+    }
+
+    /**
+     * A segment that is not well-formed is returned as it is, without the control characters the file import and export remove
+     */
+    #[Test]
+    public function a_segment_that_is_not_well_formed_is_returned_without_control_characters(): void
+    {
+        $string = "a\x01 <pc id=\"1\" dataRefStart=\"d2\">t\x7F <ph id=\"2\" dataRef=\"d1\"/>";
+
+        $this->assertSame('a <pc id="1" dataRefStart="d2">t <ph id="2" dataRef="d1"/>', $this->getPcMapReplacer()->replace($string));
+    }
+
+    /**
+     * When PCRE fails while replace() compares its markup with the one XmlParser read, the segment is returned as it is
+     */
+    #[Test]
+    #[RunInSeparateProcess] // a pattern compiled earlier with JIT keeps it, whatever pcre.jit says now
+    public function a_pcre_failure_in_the_markup_check_returns_the_segment_as_it_is(): void
+    {
+        $string = "a\t<!--" . str_repeat('x', 200) . '--> <ph id="1" dataRef="d1"/>';
+
+        self::withBacktrackLimit(10, function () use ($string): void {
+            $this->assertSame($string, $this->getPcMapReplacer()->replace($string));
+        });
     }
 
     /**
