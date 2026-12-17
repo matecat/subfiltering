@@ -1186,12 +1186,56 @@ class DataReplacerTest extends TestCase
      * A layer 2 <ph> already written in the source is not decoded into its x-orig on the way back
      */
     #[Test]
-    public function a_layer_2_ph_in_the_source_survives_the_round_trip(): void
+    #[DataProvider('layer2PhInTheSourceProvider')]
+    public function a_layer_2_ph_in_the_source_survives_the_round_trip(string $string): void
     {
         $dataReplacer = $this->getPcMapReplacer();
-        $string = 'x <ph ctype="' . CTypeEnum::PH_DATA_REF->value . '" x-orig="PGI+"/> y';
 
         $this->assertSame($string, $dataReplacer->restore($dataReplacer->replace($string)));
+    }
+
+    /**
+     * @return array<string,array{string}>
+     */
+    public static function layer2PhInTheSourceProvider(): array
+    {
+        $ph = CTypeEnum::PH_DATA_REF->value;
+        $xOrig = base64_encode('<ph id="9"/>');
+
+        return [
+            'an x-orig that is not a tag' => ['x <ph ctype="' . $ph . '" x-orig="PGI+"/> y'],
+            'an x-orig holding a tag, next to a converted tag' => ['x <ph id="1" dataRef="d1"/> <ph ctype="' . $ph . '" x-orig="' . $xOrig . '"/> y'],
+            'an x-orig holding a tag, alone' => ['x <ph ctype="' . $ph . '" x-orig="' . $xOrig . '"/> y'],
+            'an id and an equiv-text' => [self::getLayer2Ph($ph, $xOrig)],
+            'a no-dataRef opening pc ctype' => [self::getLayer2Ph(CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value, base64_encode('<pc id="9">'))],
+            'an upper case ctype' => ['x <ph ctype="X-PH_DATA_REF" x-orig="' . $xOrig . '"/> y'],
+            'single quotes' => ["x <ph ctype='" . $ph . "' x-orig='" . $xOrig . "'/> y"],
+        ];
+    }
+
+    /**
+     * Only a tag that looks like a layer 2 tag is wrapped, and only when restore() could write the wrapper back:
+     * any other <ph> with an x-orig is left as it is
+     */
+    #[Test]
+    #[DataProvider('phWithAnXOrigThatIsNotWrappedProvider')]
+    public function a_ph_with_an_x_orig_that_is_not_wrapped_is_left_as_it_is(string $string): void
+    {
+        $this->assertSame($string, $this->getPcMapReplacer()->replace($string));
+    }
+
+    /**
+     * @return array<string,array{string}>
+     */
+    public static function phWithAnXOrigThatIsNotWrappedProvider(): array
+    {
+        $xOrig = base64_encode('<ph id="9"/>');
+
+        return [
+            'another ctype' => [self::getLayer2Ph(CTypeEnum::HTML->value, $xOrig)],
+            'an empty x-orig' => ['x <ph ctype="' . CTypeEnum::PH_DATA_REF->value . '" x-orig=""/> y'],
+            'a control character' => ['x <ph ctype="' . CTypeEnum::PH_DATA_REF->value . '" disp="a&#x1;" x-orig="' . $xOrig . '"/> y'],
+        ];
     }
 
     /**

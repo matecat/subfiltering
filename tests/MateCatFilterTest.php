@@ -2362,4 +2362,64 @@ class MateCatFilterTest extends TestCase
 
         return $cases;
     }
+
+    /**
+     * A source tag that looks like a layer 2 tag comes back as it was through the whole filter (#64)
+     *
+     * @throws Exception
+     */
+    #[DataProvider('layer2TagInTheSourceProvider')]
+    public function testALayer2TagInTheSourceSurvivesTheRoundTrip(string $segment): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', ['d1' => '&lt;br/&gt;']);
+
+        $this->assertEquals($segment, $filter->fromLayer2ToLayer0($filter->fromLayer0ToLayer2($segment)));
+    }
+
+    /**
+     * @return array<string,array{string}>
+     */
+    public static function layer2TagInTheSourceProvider(): array
+    {
+        // no equiv-text: RestoreEquivText decodes any base64 equiv-text on the way back, a source tag's included
+        $layer2Ph = static fn(CTypeEnum $ctype, string $original): string => '<ph id="2" ctype="' . $ctype->value
+            . '" x-orig="' . base64_encode($original) . '"/>';
+
+        return [
+            'a dataRef ph ctype' => ['x <ph id="1" dataRef="d1"/> ' . $layer2Ph(CTypeEnum::PH_DATA_REF, '<ph id="9"/>') . ' y'],
+            'a no-dataRef ph ctype' => ['x <ph id="1" dataRef="d1"/> ' . $layer2Ph(CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF, '<ph id="9"/>') . ' y'],
+            'a no-dataRef opening pc ctype' => ['x <ph id="1" dataRef="d1"/> ' . $layer2Ph(CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF, '<pc id="9">') . ' y'],
+            'a no-dataRef closing pc ctype' => ['x ' . $layer2Ph(CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF, '</pc>') . ' y'],
+        ];
+    }
+
+    /**
+     * DataRefRestore runs DataRefReplacer::restore() first: the source tag it gives back is not decoded a second time by
+     * the x-original passes of the same filter (its equiv-text is still decoded later, by RestoreEquivText) (#64)
+     *
+     * @throws Exception
+     */
+    #[DataProvider('xOriginalTagInTheSourceProvider')]
+    public function testAnXOriginalTagInTheSourceIsNotDecodedTwice(string $ctype, string $original): void
+    {
+        /** @var $filter MateCatFilter */
+        $filter = MateCatFilter::getInstance(null, 'en-US', 'it-IT', ['d1' => '&lt;br/&gt;']);
+        $xOrig = 'x-orig="' . base64_encode($original) . '"';
+        $segment = 'x <ph id="1" dataRef="d1"/> <ph id="2" ctype="' . $ctype . '" equiv-text="base64:eA==" ' . $xOrig . '/> y';
+
+        $this->assertStringContainsString($xOrig, $filter->fromLayer2ToLayer0($filter->fromLayer0ToLayer2($segment)));
+    }
+
+    /**
+     * @return array<string,array{string,string}>
+     */
+    public static function xOriginalTagInTheSourceProvider(): array
+    {
+        return [
+            'a no-dataRef ph ctype' => [CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, '<ph id="9"/>'],
+            'a no-dataRef opening pc ctype' => [CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value, '<pc id="9">'],
+            'a no-dataRef closing pc ctype' => [CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value, '</pc>'],
+        ];
+    }
 }

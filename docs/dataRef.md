@@ -259,6 +259,10 @@ $restored = $dataReplacer->restore($string);
 - `restore()` throws `RuntimeException` when PCRE fails on the segment (ex. `Backtrack limit exhausted`), instead of returning
   a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML.
 - `replace()` never throws: on any failure it returns the segment unchanged.
+- A `<ph>` already in the source that looks like a layer 2 tag (a dataRef `ctype` and an `x-orig`) is wrapped by `replace()`
+  in an `x-original_ph_no_data_ref` tag, with the whole source tag in `x-orig`, so `restore()` gives it back byte for byte
+  instead of decoding its `x-orig`. It is left as it is only when `restore()` could not write the wrapper back (ex. a
+  control character in it).
 
 ### `disp` and `equiv` attributes
 
