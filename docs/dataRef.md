@@ -269,6 +269,10 @@ $restored = $dataReplacer->restore($string);
   (`</p\tc>`, `<!\t--`, `-\t->`, `</pc&#x1;>`), the two differ and the segment is returned as it is. In an attribute value
   such a character only makes its own tag fail the check above.
 - `replace()` never throws: on any failure it returns the segment as it is, without those control characters.
+- A `<ph>` already in the source that looks like a layer 2 tag (a dataRef `ctype` and an `x-orig`) is wrapped by `replace()`
+  in an `x-original_ph_no_data_ref` tag, with the whole source tag in `x-orig`, so `restore()` gives it back byte for byte
+  instead of decoding its `x-orig`. It is left as it is only when `restore()` could not write the wrapper back (ex. a
+  reference to a control character in it).
 
 ### `disp` and `equiv` attributes
 

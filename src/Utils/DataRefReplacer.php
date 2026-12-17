@@ -102,7 +102,8 @@ class DataRefReplacer
         // if the map is empty
         // or the string has not a dataRef attribute
         // return string as is
-        if ($this->map->isEmpty() || !$this->hasAnyDataRefAttribute($string)) {
+        // (nor any layer 2 ctype: see getLayer2TagInTheSource())
+        if ($this->map->isEmpty() || (!$this->hasAnyDataRefAttribute($string) && !self::hasAnyLayer2CType($string))) {
             return $string;
         }
 
@@ -273,6 +274,12 @@ class DataRefReplacer
      */
     private function getNewSelfClosedTagString(string $rawTag, string $tagName): ?string
     {
+        $layer2Tag = $tagName === 'ph' ? $this->getLayer2TagInTheSource($rawTag) : null;
+
+        if ($layer2Tag !== null) {
+            return $layer2Tag;
+        }
+
         $ctype = match ($tagName) {
             'pc' => CTypeEnum::PC_SELF_CLOSE_DATA_REF->value,
             'sc' => CTypeEnum::SC_DATA_REF->value,
@@ -307,6 +314,44 @@ class DataRefReplacer
             $ctype,
             $upCountIdValue
         );
+    }
+
+    /**
+     * A <ph> already in the source that looks like a layer 2 tag (a dataRef ctype and an x-orig) is wrapped in a layer 2
+     * tag of its own, with the whole source tag in x-orig. Otherwise restore() would decode its x-orig as if replace()
+     * had written it, and the tag would not come back as it was. A source tag never needs these attributes.
+     *
+     * @param string $rawTag
+     *
+     * @return string|null null when the tag is not such a tag, or when restore() could not write the wrapper back
+     * @throws DOMException
+     * @throws InvalidXmlException
+     * @throws XmlParsingException
+     */
+    private function getLayer2TagInTheSource(string $rawTag): ?string
+    {
+        if (!str_contains($rawTag, 'x-orig') || !self::hasAnyLayer2CType($rawTag)) {
+            return null;
+        }
+
+        $attributes = self::getTagAttributes($rawTag);
+
+        if (empty($attributes['x-orig']) || !CTypeEnum::isLayer2Constant(strtolower($attributes['ctype'] ?? ''))) {
+            return null;
+        }
+
+        $ctype = CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value;
+
+        return self::isOriginalTag($ctype, $rawTag) ? $this->getNewTagString($rawTag, $attributes['id'] ?? null, $rawTag, $ctype) : null;
+    }
+
+    /**
+     * Whether the string may hold a layer 2 ctype (CTypeEnum::isLayer2Constant()): a cheap pre-check, the decoded
+     * ctype is checked afterwards. A ctype written with character references is not looked for.
+     */
+    private static function hasAnyLayer2CType(string $string): bool
+    {
+        return preg_match('/x-(?:original_pc_|[a-z_]*data_ref)/i', $string) === 1;
     }
 
     /**

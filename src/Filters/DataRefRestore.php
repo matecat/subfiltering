@@ -86,7 +86,8 @@ class DataRefRestore extends AbstractHandler
     }
 
     /**
-     * Writes back the original tag of each Matecat <ph> of the given ctype: x-orig, or equiv-text when there is no x-orig.
+     * Writes back the original tag of each Matecat <ph> of the given ctype: x-orig, or equiv-text when there is no x-orig
+     * (with a dataRef map, only the <ph> without an x-orig: see below).
      * Only the tag the ctype is made from is written (see DataRefReplacer::isOriginalTag()): anything else is not an
      * XLIFF tag this filter wrote, so the <ph> stays as it is.
      *
@@ -100,6 +101,12 @@ class DataRefRestore extends AbstractHandler
         preg_match_all(sprintf(self::REGEXP, $ctype->value), $segment, $matches);
 
         foreach ($matches[0] as $index => $match) {
+            // with a map, DataRefReplacer::restore() has already written back every tag with an x-orig: one left here
+            // is a tag it refused, or a source tag it has just given back, which must not be decoded a second time
+            if (!empty($matches[2][$index]) && !empty($this->dataRefMap)) {
+                continue;
+            }
+
             $originalTag = DataRefReplacer::decodeOriginalTag($ctype->value, !empty($matches[2][$index]) ? $matches[2][$index] : $matches[1][$index]);
 
             if ($originalTag !== null) {
