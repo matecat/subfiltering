@@ -121,7 +121,7 @@ class DataRefReplacer
         $string = RemoveDangerousChars::strip($string);
 
         // a malformed segment (ex. an opening tag and no closing) is returned as it is (without the control characters).
-        // Each tag to convert is checked on its own with libxml (see isWellFormedTag())
+        // Each tag to convert is checked on its own with libxml (see isOriginalTag())
         try {
             XmlParser::parse($string, true);
 
@@ -283,8 +283,15 @@ class DataRefReplacer
      */
     private function getNewSelfClosedTagString(string $rawTag, string $tagName): ?string
     {
+        $ctype = match ($tagName) {
+            'pc' => CTypeEnum::PC_SELF_CLOSE_DATA_REF->value,
+            'sc' => CTypeEnum::SC_DATA_REF->value,
+            'ec' => CTypeEnum::EC_DATA_REF->value,
+            default => CTypeEnum::PH_DATA_REF->value,
+        };
+
         // a tag without a dataRef cannot be replaced, and a tag that restore() would refuse must not be
-        if (!str_contains($rawTag, 'dataRef') || !self::isWellFormedTag($rawTag)) {
+        if (!str_contains($rawTag, 'dataRef') || !self::isOriginalTag($ctype, $rawTag)) {
             return null;
         }
 
@@ -292,17 +299,10 @@ class DataRefReplacer
 
         if ($tagName === 'pc') {
             $dataRefValue = isset($attributes['dataRefStart']) ? $this->map->get($attributes['dataRefStart']) : null;
-            [$id, $dispAttribute, $equivAttribute, $ctype, $upCountIdValue] = [
-                $attributes['id'] ?? null, 'dispStart', 'equivStart', CTypeEnum::PC_SELF_CLOSE_DATA_REF->value, '_1'
-            ];
+            [$id, $dispAttribute, $equivAttribute, $upCountIdValue] = [$attributes['id'] ?? null, 'dispStart', 'equivStart', '_1'];
         } else {
             $dataRefName = $attributes['dataRef'] ?? null;
             $dataRefValue = $dataRefName ? $this->map->get($dataRefName) : null;
-            $ctype = match ($tagName) {
-                'sc' => CTypeEnum::SC_DATA_REF->value,
-                'ec' => CTypeEnum::EC_DATA_REF->value,
-                default => CTypeEnum::PH_DATA_REF->value,
-            };
             [$id, $dispAttribute, $equivAttribute, $upCountIdValue] = [$attributes['id'] ?? $dataRefName, 'disp', 'equiv', null];
         }
 
@@ -362,7 +362,7 @@ class DataRefReplacer
                 $dataRefStart = $attributes['dataRefStart'] ?? $attributes['dataRefEnd'] ?? null;
 
                 // a tag that restore() would refuse is not converted, and neither is its closing tag
-                if ($dataRefStart !== null && !self::isWellFormedTag($rawTag)) {
+                if ($dataRefStart !== null && !self::isOriginalTag(CTypeEnum::PC_OPEN_DATA_REF->value, $rawTag)) {
                     $dataRefStart = null;
                 }
 
@@ -417,30 +417,62 @@ class DataRefReplacer
                 }
 
                 $attributes = self::getTagAttributes($match[0]);
-                $originalTagRegex = self::getOriginalTagRegex($attributes['ctype'] ?? '');
 
-                if (empty($attributes['x-orig']) || $originalTagRegex === null) {
-                    return $match[0];
-                }
-
-                $original = base64_decode($attributes['x-orig'], true);
-
-                // invalid base64 or UTF-8 is not a tag: keep the layer 2 <ph> (the /u check below would fail on it as a PCRE error)
-                if ($original === false || preg_match('//u', $original) !== 1) {
+                if (empty($attributes['x-orig'])) {
                     return $match[0];
                 }
 
                 // x-orig must hold exactly the tag its ctype was made from: anything else is not written to the target
-                $isOriginalTag = preg_match($originalTagRegex, $original);
-
-                if ($isOriginalTag === false) {
-                    throw self::pcreFailure('checking an x-orig');
-                }
-
-                return $isOriginalTag === 1 && self::isWellFormedTag($original) ? $original : $match[0];
+                return self::decodeOriginalTag($attributes['ctype'] ?? '', $attributes['x-orig']) ?? $match[0];
             },
             $string
         ), 'restoring the layer 2 tags');
+    }
+
+    /**
+     * Whether $tag is the tag a layer 2 ctype can be made from: the shape of getOriginalTagRegex() and well-formed.
+     * The producers of layer 2 tags (replace() and the DataRefReplace filter) convert only such a tag, and their
+     * consumers (restore() and the DataRefRestore filter) write back only such a tag, so the two sides agree.
+     *
+     * @param string $ctype
+     * @param string $tag
+     *
+     * @return bool false for a ctype without an original tag, or for invalid UTF-8
+     * @throws RuntimeException when PCRE fails
+     */
+    public static function isOriginalTag(string $ctype, string $tag): bool
+    {
+        $originalTagRegex = self::getOriginalTagRegex($ctype);
+
+        // invalid UTF-8 is not a tag (the /u regex below would fail on it as a PCRE error)
+        if ($originalTagRegex === null || preg_match('//u', $tag) !== 1) {
+            return false;
+        }
+
+        $isOriginalTag = preg_match($originalTagRegex, $tag);
+
+        if ($isOriginalTag === false) {
+            throw self::pcreFailure('checking an original tag');
+        }
+
+        return $isOriginalTag === 1 && self::isWellFormedTag($tag);
+    }
+
+    /**
+     * The original tag kept base64-encoded in a layer 2 <ph> (x-orig, or equiv-text when there is no x-orig), or null
+     * when it is not valid base64 or not the tag its ctype is made from (see isOriginalTag()).
+     *
+     * @param string $ctype
+     * @param string $base64
+     *
+     * @return string|null
+     * @throws RuntimeException when PCRE fails
+     */
+    public static function decodeOriginalTag(string $ctype, string $base64): ?string
+    {
+        $tag = base64_decode($base64, true);
+
+        return $tag !== false && self::isOriginalTag($ctype, $tag) ? $tag : null;
     }
 
     /**
@@ -507,7 +539,7 @@ class DataRefReplacer
      * would then differ. So the markup the regexes find in the segment, with those characters removed, must be the
      * markup they find in the segment XmlParser read. In an attribute value such a character changes nothing here:
      * a TAB, LF or CR (raw or as a reference) is legal there and the tag is converted; a reference XML forbids
-     * ("&#x1;") makes only the tag that holds it fail isWellFormedTag(), while the other tags are still converted.
+     * ("&#x1;") makes only the tag that holds it fail isOriginalTag(), while the other tags are still converted.
      *
      * @param string $segment
      *

@@ -6,6 +6,7 @@ use Exception;
 use Matecat\SubFiltering\Commons\AbstractHandler;
 use Matecat\SubFiltering\Enum\CTypeEnum;
 use Matecat\SubFiltering\Utils\DataRefReplacer;
+use Matecat\XmlParser\Exception\XmlParsingException;
 use Matecat\XmlParser\XmlParser;
 use OutOfBoundsException;
 
@@ -94,6 +95,11 @@ class DataRefReplace extends AbstractHandler
      */
     private function isAValidPhTag(string $phTag): bool
     {
+        // DataRefRestore writes back only the tag this ctype is made from: never make a layer 2 tag it would keep
+        if (!DataRefReplacer::isOriginalTag(CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value, $phTag)) {
+            return false;
+        }
+
         try {
             $parsed = XmlParser::parse($phTag, true);
 
@@ -137,6 +143,14 @@ class DataRefReplace extends AbstractHandler
 
         if (count($openingPcTags[0]) === 0) {
             return $segment;
+        }
+
+        // DataRefRestore writes back only an opening tag it can check: if one would stay a Matecat <ph>, no pc tag is
+        // converted, or the opening and closing tags would no longer pair up
+        foreach ($openingPcTags[0] as $openingPcTag) {
+            if (!DataRefReplacer::isOriginalTag(CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value, $openingPcTag)) {
+                return $segment;
+            }
         }
 
         $closingPcDisplayValues = $this->getClosingPcDisplayValues($segment);
@@ -196,7 +210,12 @@ class DataRefReplace extends AbstractHandler
     }
 
     /**
-     * @param string $tag a self-closed tag or an opening tag
+     * The attributes of a self-closed or opening tag, or none when XmlParser cannot read them. isOriginalTag() checks
+     * the raw tag with libxml, where a TAB or CR between two attributes is whitespace; XmlParser removes it first
+     * (id="1"dispStart="a"), so it can refuse a tag the check accepted. Such a tag is converted with no display value:
+     * equiv-text then holds the tag itself, which DataRefRestore writes back.
+     *
+     * @param string $tag
      *
      * @return array<string,string>
      */
@@ -204,7 +223,7 @@ class DataRefReplace extends AbstractHandler
     {
         try {
             return DataRefReplacer::getTagAttributes($tag);
-        } catch (Exception) {
+        } catch (XmlParsingException) {
             return [];
         }
     }

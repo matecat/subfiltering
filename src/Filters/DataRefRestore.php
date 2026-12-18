@@ -59,13 +59,7 @@ class DataRefRestore extends AbstractHandler
      */
     private function restoreXliffPhTagsFromMatecatPhTags(string $segment): string
     {
-        preg_match_all(
-            sprintf(self::REGEXP, CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF->value),
-            $segment,
-            $matches
-        );
-
-        return $this->restoreOriginalTags($segment, $matches);
+        return $this->restoreOriginalTags($segment, CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF);
     }
 
     /**
@@ -86,36 +80,31 @@ class DataRefRestore extends AbstractHandler
      */
     private function restoreXliffPcTagsFromMatecatPhTags(string $segment): string
     {
-        $matches = [];
-        preg_match_all(
-            sprintf(self::REGEXP, CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF->value),
-            $segment,
-            $open_matches
-        );
-        preg_match_all(
-            sprintf(self::REGEXP, CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF->value),
-            $segment,
-            $close_matches
-        );
+        $segment = $this->restoreOriginalTags($segment, CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF);
 
-        $matches[0] = array_merge($open_matches[0], $close_matches[0]);
-        $matches[1] = array_merge($open_matches[1], $close_matches[1]);
-        $matches[2] = array_merge($open_matches[2], $close_matches[2]);
-
-        return $this->restoreOriginalTags($segment, $matches);
+        return $this->restoreOriginalTags($segment, CTypeEnum::ORIGINAL_PC_CLOSE_NO_DATA_REF);
     }
 
     /**
+     * Writes back the original tag of each Matecat <ph> of the given ctype: x-orig, or equiv-text when there is no x-orig.
+     * Only the tag the ctype is made from is written (see DataRefReplacer::isOriginalTag()): anything else is not an
+     * XLIFF tag this filter wrote, so the <ph> stays as it is.
+     *
      * @param string $segment
-     * @param array<int,array<int,string>> $matches
+     * @param CTypeEnum $ctype
      *
      * @return string
      */
-    private function restoreOriginalTags(string $segment, array $matches): string
+    private function restoreOriginalTags(string $segment, CTypeEnum $ctype): string
     {
+        preg_match_all(sprintf(self::REGEXP, $ctype->value), $segment, $matches);
+
         foreach ($matches[0] as $index => $match) {
-            $originalTag = !empty($matches[2][$index]) ? $matches[2][$index] : $matches[1][$index];
-            $segment = str_replace($match, base64_decode($originalTag), $segment);
+            $originalTag = DataRefReplacer::decodeOriginalTag($ctype->value, !empty($matches[2][$index]) ? $matches[2][$index] : $matches[1][$index]);
+
+            if ($originalTag !== null) {
+                $segment = str_replace($match, $originalTag, $segment);
+            }
         }
 
         return $segment;
