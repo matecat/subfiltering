@@ -2141,6 +2141,49 @@ class MateCatFilterTest extends TestCase
     }
 
     /**
+     * A TAB or CR between the attributes of a pc without dataRef is XML whitespace, so the tag passes isOriginalTag(),
+     * but XmlParser removes it before reading the attributes and fails: the tag is still converted, with the tag itself
+     * in equiv-text and no display value, and written back as it was. A pc next to it keeps its display value.
+     */
+    #[DataProvider('pcWithWhitespaceXmlParserRemovesProvider')]
+    public function testPcWithWhitespaceXmlParserRemovesIsConvertedWithoutDisplayValue(string $segment, string $expectedL2): void
+    {
+        $filter = $this->getFilterInstance([]);
+
+        $segmentL2 = $filter->fromLayer0ToLayer2($segment);
+
+        $this->assertSame($expectedL2, $segmentL2);
+        $this->assertSame($segment, $filter->fromLayer2ToLayer0($segmentL2));
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function pcWithWhitespaceXmlParserRemovesProvider(): array
+    {
+        $closing = '<ph id="mtc_2" ctype="x-original_pc_close" equiv-text="base64:' . base64_encode('</pc>') . '"/>';
+        $pair = static fn (string $openingPcTag): array => [
+            $openingPcTag . 'x</pc>',
+            '<ph id="mtc_1" ctype="x-original_pc_open" equiv-text="base64:' . base64_encode($openingPcTag) . '"/>x' . $closing,
+        ];
+
+        $outer = '<pc id="1" dispStart="a" dispEnd="b">';
+        $inner = "<pc id=\"2\"\tdispStart=\"c\" dispEnd=\"d\">";
+
+        return [
+            'TAB' => $pair("<pc id=\"1\"\tdispStart=\"a\" dispEnd=\"b\">"),
+            'CR' => $pair("<pc id=\"1\"\rdispStart=\"a\" dispEnd=\"b\">"),
+            'next to a pc with display values' => [
+                $outer . 'x' . $inner . 'y</pc></pc>',
+                '<ph id="mtc_1" ctype="x-original_pc_open" equiv-text="base64:' . base64_encode('a') . '" x-orig="' . base64_encode($outer) . '"/>x'
+                . '<ph id="mtc_2" ctype="x-original_pc_open" equiv-text="base64:' . base64_encode($inner) . '"/>y'
+                . '<ph id="mtc_3" ctype="x-original_pc_close" equiv-text="base64:' . base64_encode('</pc>') . '"/>'
+                . '<ph id="mtc_4" ctype="x-original_pc_close" equiv-text="base64:' . base64_encode('b') . '" x-orig="' . base64_encode('</pc>') . '"/>',
+            ],
+        ];
+    }
+
+    /**
      * @test
      * @throws Exception
      */

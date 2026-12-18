@@ -6,6 +6,7 @@ use Exception;
 use Matecat\SubFiltering\Commons\AbstractHandler;
 use Matecat\SubFiltering\Enum\CTypeEnum;
 use Matecat\SubFiltering\Utils\DataRefReplacer;
+use Matecat\XmlParser\Exception\XmlParsingException;
 use Matecat\XmlParser\XmlParser;
 use OutOfBoundsException;
 
@@ -72,7 +73,7 @@ class DataRefReplace extends AbstractHandler
                     $this->getMatecatPhTag(
                         CTypeEnum::ORIGINAL_PH_OR_NOT_DATA_REF,
                         $phTag,
-                        DataRefReplacer::getDisplayValue(DataRefReplacer::getTagAttributes($phTag), 'disp', 'equiv')
+                        DataRefReplacer::getDisplayValue($this->getTagAttributes($phTag), 'disp', 'equiv')
                     ),
                     $segment,
                     1 // replace ONLY ONE occurrence
@@ -160,7 +161,7 @@ class DataRefReplace extends AbstractHandler
                 $this->getMatecatPhTag(
                     CTypeEnum::ORIGINAL_PC_OPEN_NO_DATA_REF,
                     $openingPcTag,
-                    DataRefReplacer::getDisplayValue(DataRefReplacer::getTagAttributes($openingPcTag), 'dispStart', 'equivStart')
+                    DataRefReplacer::getDisplayValue($this->getTagAttributes($openingPcTag), 'dispStart', 'equivStart')
                 ),
                 $segment,
                 1
@@ -201,11 +202,30 @@ class DataRefReplace extends AbstractHandler
             if (str_starts_with($pcTag, '</')) {
                 $displayValues[] = array_pop($openingStack);
             } elseif (!str_ends_with($pcTag, '/>')) {
-                $openingStack[] = DataRefReplacer::getDisplayValue(DataRefReplacer::getTagAttributes($pcTag), 'dispEnd', 'equivEnd');
+                $openingStack[] = DataRefReplacer::getDisplayValue($this->getTagAttributes($pcTag), 'dispEnd', 'equivEnd');
             }
         }
 
         return $displayValues;
+    }
+
+    /**
+     * The attributes of a self-closed or opening tag, or none when XmlParser cannot read them. isOriginalTag() checks
+     * the raw tag with libxml, where a TAB or CR between two attributes is whitespace; XmlParser removes it first
+     * (id="1"dispStart="a"), so it can refuse a tag the check accepted. Such a tag is converted with no display value:
+     * equiv-text then holds the tag itself, which DataRefRestore writes back.
+     *
+     * @param string $tag
+     *
+     * @return array<string,string>
+     */
+    private function getTagAttributes(string $tag): array
+    {
+        try {
+            return DataRefReplacer::getTagAttributes($tag);
+        } catch (XmlParsingException) {
+            return [];
+        }
     }
 
     /**
