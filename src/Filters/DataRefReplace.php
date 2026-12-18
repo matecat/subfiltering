@@ -203,10 +203,7 @@ class DataRefReplace extends AbstractHandler
     private function getTagAttributes(string $tag): array
     {
         try {
-            // add a closing tag to opening tags to not break XML integrity
-            $xml = str_ends_with($tag, '/>') ? $tag : $tag . '</' . (preg_match('/^<([^\s>\/]+)/', $tag, $tagName) ? $tagName[1] : '') . '>';
-
-            return XmlParser::parse($xml, true)[0]->attributes ?? [];
+            return DataRefReplacer::getTagAttributes($tag);
         } catch (Exception) {
             return [];
         }
