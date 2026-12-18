@@ -235,8 +235,7 @@ $restored = $dataReplacer->restore($string);
 
 - A Matecat layer 2 `<ph>` is replaced with the tag kept in its `x-orig` only when that tag is the one its `ctype` is made from,
   and only when libxml reads that tag. `replace()` runs the same libxml check on every tag before converting it, so a tag
-  that `restore()` would refuse is never converted: it stays as it is, like a tag with no dataRef in the map (a closing
-  tag that fails it makes the segment not well-formed, so the whole segment is returned as it is). Anything else (other markup,
+  that `restore()` would refuse is never converted: it stays as it is, like a tag with no dataRef in the map. Anything else (other markup,
   text, two tags, an undeclared entity, a duplicate attribute, a control character, a name that is not an XML name, invalid
   base64 or UTF-8) leaves the layer 2 `<ph>` as it is.
 
@@ -257,18 +256,30 @@ $restored = $dataReplacer->restore($string);
   opening `<pc>` fails, no `<pc>` of the segment is converted, so the pairs stay balanced.
 
 - `restore()` throws `RuntimeException` when PCRE fails on the segment (ex. `Backtrack limit exhausted`), instead of returning
-  a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML.
-- `replace()` first removes the control characters that the file import and export remove (`RemoveDangerousChars::strip()`:
-  raw C0 characters other than tab, LF and CR, DEL, and their two-digit references, `&#127;` included). `XmlParser` strips them
-  before parsing, so the tag regexes must read the same string: a control character in `</pc\x01>` or `<!\x01--` would
-  otherwise hide that markup from them. So `restore(replace($s)) === RemoveDangerousChars::strip($s)`: a control character
-  disappears at the first save from the editor instead of at export, and the exported file is the same.
+  a string that still holds layer 2 tags. As before, it also throws on a segment that is not well-formed XML, except with an
+  empty map: then it returns the segment as it is without parsing it (`restore('<pc>')` returns `<pc>`).
+- When the map is not empty and the segment holds a dataRef attribute, `replace()` first removes the control characters
+  that the file import and export remove (`RemoveDangerousChars::strip()`, see its docblock for what exactly). `XmlParser`
+  strips them before parsing, so the tag regexes must read the same string: a control character in `</pc\x01>` or `<!\x01--`
+  would otherwise hide that markup from them. So, for such a segment, `restore(replace($s)) === RemoveDangerousChars::strip($s)`:
+  a control character disappears at the first save from the editor instead of at export, and the exported file is the same.
+  Any other segment is returned by `replace()` exactly as it is, control characters included (`replace("a\x01b")` returns
+  `"a\x01b"`): no regex runs on it.
 - `XmlParser` also removes TAB, LF, CR and the hexadecimal references to a control character, which the segment keeps.
   So the tags, comments, CDATA sections and processing instructions the regexes find in the segment, with those characters
   removed, must be the ones they find in the segment `XmlParser` read. When one of those characters is in their syntax
-  (`</p\tc>`, `<!\t--`, `-\t->`, `</pc&#x1;>`), the two differ and the segment is returned as it is. In an attribute value
-  such a character only makes its own tag fail the check above.
-- `replace()` never throws: on any failure it returns the segment as it is, without those control characters.
+  (`</p\tc>`, `<!\t--`, `-\t->`, `</pc&#x1;>`), the two differ and `replace()` returns the segment as it is. In an attribute value a TAB, LF or CR, raw or as a reference (`disp="a\tb"`, `disp="a&#x9;b"`), is legal
+  and the tag is converted; only a reference XML forbids (`disp="a&#x1;b"`) makes its own tag fail the check above.
+- `restore()` does not run that comparison: a whole-segment refusal there would leave layer 2 tags in a target that holds
+  such markup next to them (`<!\t-- x --> <ph … x-orig="…"/>`), which master restores. So a layer 2 tag written inside
+  `<!\t-- … -->` (a comment for `XmlParser` only) is restored too; the tag written back has passed the checks above and
+  is comment text there. `replace()` never produces that input.
+- The tag regexes end a tag name at XML whitespace only (space, TAB, LF, CR). `\s` would also take a Unicode space such as
+  U+1680, which libxml reads as part of the name: `<ph\u{1680} dataRef="d1"/>` is not a `<ph>`, and stays as it is.
+- `replace()` never throws: on any failure it returns the segment as it is (without those control characters, when the map is
+  not empty and the segment holds a dataRef attribute).
+- `XmlParser`'s cleaning step is protected, so `DataRefReplacer` repeats it; `XmlParserViewTest` compares the two on a corpus,
+  so a matecat/xml-dom-parser release that changes it fails the tests.
 
 ### `disp` and `equiv` attributes
 

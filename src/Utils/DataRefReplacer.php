@@ -29,12 +29,20 @@ use Throwable;
 class DataRefReplacer
 {
     /**
+     * XML whitespace (space, TAB, LF, CR). "\s" would also take a Unicode space such as U+1680, which libxml reads as
+     * part of a name: "<ph\u{1680} dataRef="d1"/>" is an element named "ph\u{1680}", not a <ph>.
+     */
+    private const string XML_WHITESPACE = '[ \\t\\r\\n]';
+
+    /**
      * The attributes of a tag. A slash or a ">" is allowed only inside quoted attribute values (ex. dispEnd="[/b]").
+     *
+     * The tag name ends at XML_WHITESPACE only.
      *
      * Every loop is possessive: PCRE keeps no backtrack point per character, so a tag with a very long attribute area
      * does not exhaust the JIT stack. The three branches start with different characters, so the matches stay the same.
      */
-    private const string ATTRIBUTES_REGEX = '(?:\\s(?:[^>/"\']++|"[^"]*+"|\'[^\']*+\')*+)?';
+    private const string ATTRIBUTES_REGEX = '(?:' . self::XML_WHITESPACE . '(?:[^>/"\']++|"[^"]*+"|\'[^\']*+\')*+)?';
 
     /**
      * A comment, a CDATA section or a processing instruction: matched first and left as it is, since a tag written in it is text.
@@ -55,11 +63,12 @@ class DataRefReplacer
     /**
      * A closing </pc> tag.
      */
-    private const string PC_CLOSING_TAG_REGEX = '</pc\\s*>';
+    private const string PC_CLOSING_TAG_REGEX = '</pc' . self::XML_WHITESPACE . '*>';
 
     /**
-     * Everything the regexes of replace() read as markup: comments, CDATA sections, processing instructions and the tags
-     * they convert or pair (see readsLikeXmlParser()).
+     * The markup that decides what the regexes of replace() convert: comments, CDATA sections, processing
+     * instructions, every <ph>, <sc>, <ec> and <pc> tag (self-closed or opening, converted or not) and every closing </pc>
+     * (see readsLikeXmlParser()).
      */
     private const string MARKUP_TOKEN_REGEX = '#' . self::NOT_MARKUP_REGEX . '|<(?:ph|sc|ec|pc)' . self::ATTRIBUTES_REGEX . '/?>|' . self::PC_CLOSING_TAG_REGEX . '#su';
 
@@ -101,13 +110,14 @@ class DataRefReplacer
     {
         // if the map is empty
         // or the string has not a dataRef attribute
-        // return string as is
+        // return string as is (control characters included: nothing below runs, so nothing needs them removed)
         if ($this->map->isEmpty() || !$this->hasAnyDataRefAttribute($string)) {
             return $string;
         }
 
-        // the control characters the file import and export remove: XmlParser strips them before parsing, so the
-        // regexes below must read the same string (a control character in "</pc\x01>" or "<!\x01--" would hide that markup)
+        // from here on (a map and a dataRef attribute), remove the control characters the file import and export remove:
+        // XmlParser strips them before parsing, so the regexes below must read the same string (a control character in
+        // "</pc\x01>" or "<!\x01--" would hide that markup)
         $string = RemoveDangerousChars::strip($string);
 
         // a malformed segment (ex. an opening tag and no closing) is returned as it is (without the control characters).
@@ -333,12 +343,6 @@ class DataRefReplacer
                 }
 
                 if (str_starts_with($rawTag, '</')) {
-                    // "\s" also takes a Unicode space (ex. U+1680), which libxml reads as a name character: that closing
-                    // tag is not the one XmlParser read, so the segment is returned as it is
-                    if (!self::isOriginalTag(CTypeEnum::PC_CLOSE_DATA_REF->value, $rawTag)) {
-                        throw new RuntimeException('Not a well-formed closing tag');
-                    }
-
                     $opening = array_pop($openingStack);
 
                     if (!isset($opening['dataRefEnd'])) {
@@ -534,11 +538,13 @@ class DataRefReplacer
      * XmlParser read markup that the regexes do not see, or the other way round: the pc pairs and the tags in a comment
      * would then differ. So the markup the regexes find in the segment, with those characters removed, must be the
      * markup they find in the segment XmlParser read. In an attribute value such a character changes nothing here:
-     * the tag that holds it is refused on its own by isOriginalTag(), while the other tags are still converted.
+     * a TAB, LF or CR (raw or as a reference) is legal there and the tag is converted; a reference XML forbids
+     * ("&#x1;") makes only the tag that holds it fail isOriginalTag(), while the other tags are still converted.
      *
      * @param string $segment
      *
      * @return bool
+     * @throws RuntimeException when PCRE fails
      */
     private static function readsLikeXmlParser(string $segment): bool
     {
@@ -550,7 +556,7 @@ class DataRefReplacer
 
         if (preg_match_all(self::MARKUP_TOKEN_REGEX, $segment, $raw) === false
             || preg_match_all(self::MARKUP_TOKEN_REGEX, $xmlParserView, $read) === false) {
-            throw self::pcreFailure('readsLikeXmlParser');
+            throw self::pcreFailure('comparing the markup with the one XmlParser read');
         }
 
         return array_map(self::xmlParserView(...), $raw[0]) === $read[0];
@@ -561,28 +567,43 @@ class DataRefReplacer
      * raw control characters (TAB, LF and CR included) first, then the hexadecimal references to a control character
      * it finds in what is left (upper case, at most one leading zero: "&#x1;", "&#x01;", "&#x1F;").
      * Same steps in the same order, since a reference can be made by the first step ("&#x\t1;").
+     * XmlParserViewTest compares the two on a corpus: that method is protected, so it cannot be called from here.
      *
      * @param string $string
      *
      * @return string
+     * @throws RuntimeException when PCRE fails
      */
     private static function xmlParserView(string $string): string
     {
-        $string = preg_replace(AbstractParser::REGEXP_ASCII, '', $string) ?? throw self::pcreFailure('xmlParserView');
+        $step = 'removing the characters XmlParser removes';
+        $string = self::failOnPcreError(preg_replace(AbstractParser::REGEXP_ASCII, '', $string), $step);
 
         if (preg_match_all(AbstractParser::REGEXP_ENTITIES, $string, $matches) === false) {
-            throw self::pcreFailure('xmlParserView');
+            throw self::pcreFailure($step);
         }
 
-        foreach ($matches[1] as $value) {
-            $byte = sprintf('%02X', hexdec($value));
+        // XmlParser runs one replacement per reference it found (references x length, which XmlParser::parse() still
+        // pays). Here a code that removed nothing is skipped until the string changes: a removal can make a new
+        // reference ("&#x&#x2;1;" becomes "&#x1;"), so the result is the same
+        $foundNothing = [];
 
-            if (!preg_match('/^(?:[01][0-9A-F]|7F)$/', $byte)) {
+        foreach ($matches[1] as $value) {
+            $code = (int)hexdec($value);
+
+            if (($code > 0x1F && $code !== 0x7F) || isset($foundNothing[$code])) {
                 continue;
             }
 
-            $regex = $byte[0] === '0' ? '/&#x0?' . $byte[1] . ';/u' : '/&#x' . $byte . ';/u';
-            $string = preg_replace($regex, '', $string) ?? throw self::pcreFailure('xmlParserView');
+            $hex = sprintf('%02X', $code);
+            $regex = $hex[0] === '0' ? '/&#x0?' . $hex[1] . ';/u' : '/&#x' . $hex . ';/u';
+            $string = self::failOnPcreError(preg_replace($regex, '', $string, -1, $removed), $step);
+
+            if ($removed === 0) {
+                $foundNothing[$code] = true;
+            } else {
+                $foundNothing = [];
+            }
         }
 
         return $string;
