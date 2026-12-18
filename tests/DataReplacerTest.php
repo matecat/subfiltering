@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use RuntimeException;
 
 class DataReplacerTest extends TestCase
@@ -1004,7 +1005,15 @@ class DataReplacerTest extends TestCase
             'a TAB in a comment' => ["a <!-- x\ty --> <ph id=\"1\" dataRef=\"d1\"/> b", 1],
             'a reference split by a TAB in a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</pc&#x\t1;>", 0],
             'a reference made by removing a nested one in a closing pc' => ['<pc id="1" dataRefStart="d2">t</pc&#x&#x1;2;> &#x2;', 0],
-            'a Unicode space in the name of a pc pair' => ["<pc\u{1680} id=\"1\" dataRefStart=\"d2\">t</pc\u{1680}> <ph id=\"2\" dataRef=\"d1\"/>", 0],
+            // libxml reads U+1680 as part of the name: "pc\u{1680}" is another element, left as it is like on master
+            'a Unicode space in the name of a pc pair' => ["<pc\u{1680} id=\"1\" dataRefStart=\"d2\">t</pc\u{1680}> <ph id=\"2\" dataRef=\"d1\"/>", 1],
+            'a Unicode space in the name of a ph' => ["a <ph\u{1680} dataRef=\"d1\"/> b <ph id=\"2\" dataRef=\"d1\"/>", 1],
+            'a Unicode space in the name of a self-closed pc' => ["<pc\u{1680} id=\"1\" dataRefStart=\"d2\"/>", 0],
+            'a raw TAB in an attribute value' => ["<ph id=\"1\" dataRef=\"d1\" disp=\"a\tb\"/>", 1],
+            'a raw LF in an attribute value' => ["<ph id=\"1\" dataRef=\"d1\" disp=\"a\nb\"/>", 1],
+            'a hexadecimal reference to a TAB in an attribute value' => ['<ph id="1" dataRef="d1" disp="a&#x9;b"/>', 1],
+            'a decimal reference to a TAB in an attribute value' => ['<ph id="1" dataRef="d1" disp="a&#9;b"/>', 1],
+            'a reference to a control character in an attribute value' => ['<ph id="1" dataRef="d1" disp="a&#x1;b"/> <ph id="2" dataRef="d1"/>', 1],
             'a TAB before the bracket of a closing pc' => ["<pc id=\"1\" dataRefStart=\"d2\">t</pc\t>", 2],
             'references to a TAB, a LF and a CR in the text' => ['a&#9;b&#x0A;c&#xD; <ph id="1" dataRef="d1"/>', 1],
             'a reference to a control character in a comment' => ['a <!-- &#x1; --> <ph id="1" dataRef="d1"/>', 1],
@@ -1034,6 +1043,67 @@ class DataReplacerTest extends TestCase
         self::withBacktrackLimit(10, function () use ($string): void {
             $this->assertSame($string, $this->getPcMapReplacer()->replace($string));
         });
+    }
+
+    /**
+     * The markup check itself reports the PCRE failure (replace() hides which step failed, since it returns the segment
+     * on any failure)
+     */
+    #[Test]
+    #[RunInSeparateProcess] // a pattern compiled earlier with JIT keeps it, whatever pcre.jit says now
+    public function a_pcre_failure_in_the_markup_check_is_reported_by_that_step(): void
+    {
+        $string = "a\t<!--" . str_repeat('x', 200) . '--> <ph id="1" dataRef="d1"/>';
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('(comparing the markup with the one XmlParser read)');
+
+        self::withBacktrackLimit(10, function () use ($string): void {
+            (new ReflectionMethod(DataRefReplacer::class, 'readsLikeXmlParser'))->invoke(null, $string);
+        });
+    }
+
+    /**
+     * A PCRE failure while looking for the references XmlParser removes is reported by that step, not read as "no reference"
+     */
+    #[Test]
+    #[RunInSeparateProcess] // a pattern compiled earlier with JIT keeps it, whatever pcre.jit says now
+    public function a_pcre_failure_in_the_reference_scan_is_reported_by_that_step(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('(removing the characters XmlParser removes)');
+
+        // a limit of 1 stops the reference scan only: the raw character step has no backtracking
+        self::withBacktrackLimit(1, function (): void {
+            (new ReflectionMethod(DataRefReplacer::class, 'xmlParserView'))->invoke(null, 'a&#x1;b');
+        });
+    }
+
+    /**
+     * restore() writes back a layer 2 tag next to markup that XmlParser reads differently ("<!\t--" is a comment for
+     * XmlParser only), as on master: refusing the whole segment would leave the layer 2 tag in the target
+     */
+    #[Test]
+    public function restore_writes_back_a_tag_next_to_markup_xml_parser_reads_differently(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $tag = '<ph id="a" dataRef="d1"/>';
+
+        $this->assertSame("<!\t-- x --> " . $tag, $dataReplacer->restore("<!\t-- x --> " . $dataReplacer->replace($tag)));
+    }
+
+    /**
+     * A TAB in the text or in an attribute value does not change the markup: the tags are restored
+     */
+    #[Test]
+    public function restore_writes_back_the_tags_next_to_a_tab(): void
+    {
+        $dataReplacer = $this->getPcMapReplacer();
+        $string = "a\tb <ph id=\"1\" dataRef=\"d1\" disp=\"x\ty\"/> <pc id=\"2\" dataRefStart=\"d2\">t\t</pc>";
+        $replaced = $dataReplacer->replace($string);
+
+        $this->assertSame(3, substr_count($replaced, 'x-orig="'));
+        $this->assertSame($string, $dataReplacer->restore($replaced));
     }
 
     /**
